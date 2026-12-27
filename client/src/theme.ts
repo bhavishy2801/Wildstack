@@ -15,6 +15,8 @@ export const MOTION = {
   hoverScale: 1.08, hoverRise: 14, selectRise: 32, pressScale: 0.96, spread: 12,
   dragTilt: 18, hoverTilt: 12, swayDeg: 1.3, swayPx: 2, perspective: 720,
   dealGap: 0.06, discardGap: 0.04, flip: 0.28, leave: 0.5,
+  /** Milliseconds a window takes to turn over and leave. Keep it in step with `flipout` in window.css. */
+  windowOut: 210,
   punch: 1.25, punchDeg: 6, punchMs: 200,
 } as const;
 

@@ -1,10 +1,11 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useReducer, useState } from 'preact/hooks';
-import '@fontsource/tilt-neon/400.css';
+import '@fontsource/shrikhand/400.css';
 import '@fontsource/barlow-condensed/500.css';
 import '@fontsource/barlow-condensed/600.css';
 import '@fontsource/barlow-condensed/700.css';
 import './styles.css';
+import './window.css';
 import { initParticles, particleCount } from './fx/particles.ts';
 import { districtOf } from '../../shared/engine.ts';
 import { S, doAction, goOnline, hadSeat, initStreet, loadMe, openGallery, resumeRun, savedRun, selected, set, setMood, skipPlayback, street, subscribe, toast, toggleCard } from './store.ts';

@@ -40,6 +40,8 @@ export class Street {
   private now = { rain: 0.6, heat: 0, r: 1, g: 0.12, b: 0.1, dim: 1 };
   private flash = 0;
   private warm = 0;
+  /** A window hides most of the scene: draw it at half rate and do not judge the machine by it. */
+  covered = false;
   private view: View = 'street';
   private deck: DeckScene | null = null;
   private veil = 1;
@@ -210,9 +212,9 @@ export class Street {
     const cfg = TIERS[this.tier as Exclude<Tier, 'off'>];
     const gap = this.last ? ms - this.last : 16;
     // Skip ticks above the tier's rate; half a display frame of slack keeps the pace even.
-    if (this.last && gap < 1000 / cfg.fps - 5) return;
+    if (this.last && gap < 1000 / (this.covered ? 30 : cfg.fps) - 5) return;
     // Frames from the first seconds are late because the page is still loading, so they say nothing about the machine.
-    this.warm = this.last ? this.warm + gap : this.warm;
+    this.warm = this.covered ? 1500 : this.last ? this.warm + gap : this.warm;
     if (this.last && gap < 250 && this.warm > 3000) {
       this.gaps[this.gapAt] = gap;
       this.gapAt = (this.gapAt + 1) % this.gaps.length;
@@ -328,10 +330,12 @@ export class Street {
 
   /** In auto mode, step down one tier when frames run clearly late. Never steps back up, so it cannot oscillate. */
   private adapt(fps: number): void {
-    if (!this.auto || this.gapN < this.gaps.length) return;
-    let s = 0;
-    for (let i = 0; i < this.gapN; i++) s += this.gaps[i]!;
+    // Judge once each time the list of frame times has been filled.
+    if (!this.auto || this.gapN < this.gaps.length || this.gapAt !== 0) return;
+    // Leave out the longest tenth, so a few hitches while a table loads do not count as a slow machine.
+    const most = [...this.gaps].sort((a, b) => a - b).slice(0, Math.ceil(this.gapN * 0.9));
+    const usual = most.reduce((n, g) => n + g, 0) / most.length;
     // Leaving "low" turns the scene off, so only do that when it is truly unusable.
-    if (s / this.gapN > (1000 / fps) * (this.tier === 'low' ? 2.5 : 1.35)) this.apply(ORDER[ORDER.indexOf(this.tier) - 1]!);
+    if (usual > (1000 / fps) * (this.tier === 'low' ? 2.5 : 1.35)) this.apply(ORDER[ORDER.indexOf(this.tier) - 1]!);
   }
 }

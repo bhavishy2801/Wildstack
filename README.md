@@ -72,7 +72,7 @@ A `Dockerfile` is included. The host must support WebSockets and long-running pr
 
 - `shared/`: the rules, with no browser or server code. Everything random comes from one seed, so a run can be replayed exactly. Bump `RULES_VERSION` when a rules change would alter old runs.
 - `server/`: HTTP, Google sign-in, SQLite or Postgres storage, and rooms. Online, the server runs the rules; clients send only actions and never see the seed or the draw order. Solo results are accepted only after the server replays the run.
-- `client/`: Preact interface, a WebGL2 street renderer and synthesised audio. No image or sound files. Fonts are Tilt Neon and Barlow Condensed, both under the SIL Open Font License.
+- `client/`: Preact interface, a WebGL2 street renderer and synthesised audio. No image or sound files. Fonts are Shrikhand and Barlow Condensed, both under the SIL Open Font License.
 
 ### Street renderer
 
@@ -90,6 +90,7 @@ One analytic HDR pass, then bloom, then AgX tone mapping, grain and dither. "Aut
 
 - `client/src/theme.ts` holds every spring, duration, impact strength, effect level and background palette. Change the look there first.
 - `client/src/fx/` holds the engine: `spring.ts` (one shared frame loop), `body.ts` (how a card moves), `materials.ts` and `shine.worker.ts` (live card finishes), `particles.ts` (particles, flames, shake, flashes) and `stage.ts` (what each game event looks like).
+- The logo and every window are styled in `client/src/window.css`. The window frame and its controls are in `client/src/ui/window.tsx`.
 - The menu's 3D card tower is in `client/src/gfx/deck.ts`. `TOWER` and `LOOSE` set how many cards it has. It uses the same art as the real cards, from `client/src/cardart.ts`.
 - The table background is the `FLOW` shader in `client/src/gfx/shaders.ts`.
 - The card back is the `--back` variable at the top of `client/src/styles.css`. It can be an image.

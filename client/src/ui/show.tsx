@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { S, bump, mockHand, openGallery, quitToMenu, selected, set, setMood, showBoss } from '../store.ts';
-import { BEAT, look, type MoodName } from '../theme.ts';
+import { BEAT, PALETTE, look, type MoodName, type RGB } from '../theme.ts';
 import { stepSize, onFrame } from '../fx/spring.ts';
 import { coinsFx, loseFx, punch, winFx } from '../fx/stage.ts';
 import { bodyOf } from '../fx/body.ts';
 import { play } from '../audio.ts';
-import { PlayingCard, Tilt } from './cards.tsx';
+import { PlayingCard, SuitMark, Tilt } from './cards.tsx';
+import { Head, glow } from './window.tsx';
 
 /** A number that rolls to its new value instead of jumping. */
 export function Count({ value, format, ms = 260 }: { value: number; format: (n: number) => string; ms?: number }) {
@@ -70,14 +71,21 @@ export const MenuCards = () => (
     ))}
   </div>
 );
-/** The logo strikes on letter by letter, like a neon sign being switched on. */
+/** The dot of the i is a heart, so the letter itself is drawn without one. */
+const WORDS = [['W', '\u0131', 'l', 'd'], ['s', 't', 'a', 'c', 'k']] as const;
+/** The name in thick sign lettering. Each letter drops in, then a gleam runs across. The solid sides are a second copy behind the faces. */
 export const Logo = () => (
   <h1 class="logo" aria-label="Wildstack">
-    {['Wild', 'stack'].map((w, k) => <span key={w} aria-hidden="true">{[...w].map((c, i) => <i key={i} style={{ '--n': k * 4 + i }}>{c}</i>)}</span>)}
+    {WORDS.map((w, k) => (
+      <span key={k} class="word" aria-hidden="true">
+        {(['side', 'front'] as const).map((l) => <span key={l} class={l}>{w.map((c, i) => <i key={i} style={{ '--n': k * 4 + i }}>{c}{c === '\u0131' && l === 'front' && <SuitMark s={1} />}</i>)}</span>)}
+      </span>
+    ))}
   </h1>
 );
 
 const MOODS: [MoodName, string][] = [['calm', 'First table'], ['dusk', 'Second table'], ['boss', 'Boss'], ['shop', 'Shop'], ['win', 'Victory'], ['lose', 'Defeat']];
+const ink = (c: RGB): string => `rgb(${c.map((v) => Math.round(255 * Math.min(1, v) ** 0.45)).join(' ')})`;
 /** Every animation, one button each. The table behind it is a sandbox, so nothing here is saved. */
 export function GalleryPanel() {
   const [open, setOpen] = useState(true);
@@ -101,9 +109,9 @@ export function GalleryPanel() {
   if (mega && S.st?.phase !== 'pack') setMega(false);
   const B = ({ t, f, any }: { t: string; f: () => void; any?: boolean }) => <button type="button" class="btn sm" disabled={!any && busy} onClick={f}>{t}</button>;
   return (
-    <aside class={`gallery panel${open ? '' : ' folded'}`} aria-label="Visual gallery">
-      <header><h2>Visual gallery</h2><button type="button" class="btn sm quiet" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</button></header>
-      {open && <>
+    <aside class={`gallery win tone3${open ? '' : ' folded'}`} aria-label="Visual gallery" onPointerMove={glow}>
+      <Head title="Gallery" suit={3}><button type="button" class="btn sm quiet" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</button></Head>
+      {open && <div class="wbody">
         <p class="note">Hover, drag and select the cards. Nothing here is saved.</p>
         <h3>Cards</h3>
         <div class="acts"><B t="Deal" f={() => away([...S.order])} /><B t="Discard" f={() => away(chosen())} /><B t="Pop" f={() => chosen().forEach((id, i) => setTimeout(() => bodyOf(id)?.punch(), i * 90))} /><B t="Burn a card" f={() => void mockHand(0.3, 'shatter')} /></div>
@@ -112,9 +120,9 @@ export function GalleryPanel() {
         <h3>Moments</h3>
         <div class="acts"><B any t="Boss" f={() => { mood('boss'); showBoss('The Narrows', '-1 hand size'); }} /><B t="Open a pack" f={pack} /><B any t="Coins" f={() => { play('cash'); coinsFx(12); }} /><B any t="Victory" f={() => { mood('win'); play('win'); winFx(); }} /><B any t="Defeat" f={() => { mood('lose'); play('lose'); loseFx(); }} /><B any t="Transition" f={openGallery} /><B any t="Punch" f={() => { punch('[data-fx="chips"]'); punch('[data-fx="mult"]'); }} /></div>
         <h3>Background</h3>
-        <div class="acts">{MOODS.map(([m, t]) => <B any key={m} t={t} f={() => mood(m)} />)}</div>
+        <div class="swatches">{MOODS.map(([m, t]) => <button key={m} type="button" aria-pressed={S.mood === m} style={{ background: `radial-gradient(circle at 30% 20%, ${ink(PALETTE[m][2])}, ${ink(PALETTE[m][1])} 55%, ${ink(PALETTE[m][0])})` }} onClick={() => mood(m)}><span>{t}</span></button>)}</div>
         <button type="button" class="btn go" onClick={() => quitToMenu()}>Back to menu</button>
-      </>}
+      </div>}
     </aside>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { Head, glow } from './window.tsx';
 import { DECKS, DECK_IDS } from '../../../shared/content.ts';
 import { COOP_ROUNDS, EMOTES, type OnlineMode, type RoomPlayer, type RoomView } from '../../../shared/protocol.ts';
 import { S, connect, goOffline, sendNet, set, toast } from '../store.ts';
@@ -75,7 +76,7 @@ export function RoundResultPanel() {
   const name = (pid: number): string => { const p = r.players.find((q) => q.pid === pid); return p ? (p.you ? 'You' : p.name) : 'Left'; };
   return (
     <div class="veil">
-      <div class="receipt panel" role="dialog" aria-label="Round result">
+      <div class="receipt win tone3" role="dialog" aria-label="Round result">
         <h2>{last.team ? (last.team.passed ? 'Target beaten' : 'The team loses a life') : `Round ${last.round} result`}</h2>
         {last.team && <p>{fmt(last.team.score)} of {fmt(last.team.target)}</p>}
         <dl>
@@ -96,8 +97,8 @@ function Entry() {
   const [code, setCode] = useState('');
   const off = S.net !== 'on';
   return (
-    <div class="lobby panel">
-      <header><h1>Play online</h1><button type="button" class="btn quiet" onClick={goOffline}>Back</button></header>
+    <div class="lobby win tone1" onPointerMove={glow}>
+      <Head level={1} title="Play online" suit={1}><button type="button" class="btn quiet" onClick={goOffline}>Back</button></Head>
       <div class="modes" role="radiogroup" aria-label="Game mode">
         {(Object.keys(MODES) as OnlineMode[]).map((m) => (
           <button key={m} type="button" role="radio" aria-checked={mode === m} class="mode" onClick={() => setMode(m)}><b>{MODES[m].name}</b><span>{MODES[m].desc}</span></button>
@@ -124,9 +125,9 @@ function Lobby({ r }: { r: RoomView }) {
   const link = `${location.origin}/?room=${r.code}`;
   const copy = (): void => { navigator.clipboard?.writeText(link).then(() => toast('Invite link copied'), () => toast(`Share this link: ${link}`)) ?? toast(`Share this link: ${link}`); };
   return (
-    <div class="lobby panel">
-      <header><h1>{r.open ? 'Finding players' : 'Private room'}</h1><button type="button" class="btn quiet" onClick={() => sendNet({ t: 'leave' })}>Leave room</button></header>
-      <div class="code"><span>Room code</span><b>{r.code}</b><button type="button" class="btn" onClick={copy}>Copy invite link</button></div>
+    <div class="lobby win tone0" onPointerMove={glow}>
+      <Head level={1} title={r.open ? 'Finding players' : 'Private room'} suit={0}><button type="button" class="btn quiet" onClick={() => sendNet({ t: 'leave' })}>Leave room</button></Head>
+      <div class="code"><span>Room code</span><b aria-label={r.code}>{[...r.code].map((c, i) => <i key={i} aria-hidden="true" style={{ '--i': i }}>{c}</i>)}</b><button type="button" class="btn" onClick={copy}>Copy invite link</button></div>
       <p class="about"><b>{MODES[r.mode].name}.</b> {MODES[r.mode].desc}</p>
       {!r.open && (
         <fieldset disabled={!host}>
@@ -158,7 +159,7 @@ export function MatchOver({ r }: { r: RoomView }) {
   const rows = [...r.players].sort((a, b) => (a.place ?? 9) - (b.place ?? 9) || b.score - a.score);
   return (
     <div class="veil">
-      <div class="receipt panel" role="dialog" aria-label="Match result">
+      <div class="receipt win tone3" role="dialog" aria-label="Match result">
         <h2 class={won ? 'glow' : ''}>{r.mode === 'coop' ? (won ? 'Your team made it' : `Your team fell in round ${r.round}`) : won ? 'You win the match' : `You finished in place ${me?.place ?? '?'}`}</h2>
         <dl>{rows.map((p) => <div key={p.pid}><dt>{r.mode === 'versus' ? `${p.place}. ` : ''}{p.you ? 'You' : p.name}</dt><dd>{fmt(p.score)}</dd></div>)}</dl>
         <div class="acts">
