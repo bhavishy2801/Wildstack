@@ -384,6 +384,13 @@ export class DeckScene {
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
     gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, w, h);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    // Some phone chips list smoothing for HDR pictures but cannot do it; draw without it there.
+    if (n && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && !gl.isContextLost()) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteRenderbuffer(color);
+      gl.deleteRenderbuffer(depth);
+      return this.buffers(w, h, 0);
+    }
     return (this.ms = { fbo, color, depth, w, h, n });
   }
 

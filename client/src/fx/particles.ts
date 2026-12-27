@@ -250,8 +250,9 @@ function frame(dt: number): void {
 const FIRES: [string, RGB][] = [['chips', [1, 0.5, 0.08]], ['mult', [0.16, 0.5, 1]]];
 function paint(burning: boolean): void {
   if (!gl || !dots || !fire) return;
-  const w = innerWidth;
-  const h = innerHeight;
+  // The canvas's own size: the window's can differ on phones while the address bar moves.
+  const w = cv.clientWidth || innerWidth;
+  const h = cv.clientHeight || innerHeight;
   const dpr = Math.min(devicePixelRatio || 1, look.effects === 'high' ? 1.5 : 1);
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   gl.viewport(0, 0, cv.width, cv.height);

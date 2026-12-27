@@ -11,9 +11,11 @@
   font: 500 calc(18px * var(--ts))/1.35 'Barlow Condensed', 'Arial Narrow', sans-serif;
 }
 * { box-sizing: border-box; margin: 0; }
-html, body { height: 100%; }
+/* Phones zoom the page out to fit anything that leaves the screen, such as a card being dealt, so both levels cut it off. */
+html { height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
 body {
-  color: var(--text); overflow: hidden; will-change: transform; overscroll-behavior: none; -webkit-tap-highlight-color: transparent;
+  /* dvh follows the address bar, so the layers inside always reach the bottom edge. */
+  height: 100%; height: 100dvh; color: var(--text); overflow: hidden; overflow: clip; will-change: transform; overscroll-behavior: none; -webkit-tap-highlight-color: transparent;
   /* Shown when the street renderer is off or unsupported. */
   background: radial-gradient(60% 40% at 18% 30%, #5c1518aa, transparent), radial-gradient(50% 45% at 84% 26%, #123a78aa, transparent), linear-gradient(#0d101a 42%, #07080d 43%, #11131b);
 }
@@ -87,7 +89,7 @@ button { cursor: pointer; }
 .hname { position: relative; z-index: 6; min-height: 28px; font-weight: 700; font-size: calc(20px * var(--ts)); }
 .calc { display: grid; grid-template-columns: 1fr 22px 1fr; align-items: center; margin-top: 4px; } .calc i { font-style: normal; color: var(--dim); }
 .calc b, .flyer { font: 400 calc(30px * var(--ts))/1.4 'Shrikhand', 'Barlow Condensed', serif; font-variant-numeric: tabular-nums; border-radius: 9px; --glow: var(--amber); color: color-mix(in srgb, var(--glow) 45%, #fff); background: color-mix(in srgb, var(--glow) 13%, #0b0e16); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--glow) 75%, #0000), inset 0 0 16px color-mix(in srgb, var(--glow) 28%, #0000); text-shadow: 0 0 12px var(--glow); }
-.calc b { overflow: hidden; text-overflow: ellipsis; transition: opacity .12s; } .calc .mult, .flyer.mult { --glow: var(--blue); } .calc.spent b { opacity: .35; }
+.calc b > span { font-size: calc(1em * var(--fit, 1)); } .calc b { overflow: hidden; text-overflow: ellipsis; transition: opacity .12s; } .calc .mult, .flyer.mult { --glow: var(--blue); } .calc.spent b { opacity: .35; }
 .flyer { position: fixed; z-index: 84; padding: 0 16px; min-width: 84px; text-align: center; pointer-events: none; }
 .calcl { display: grid; grid-template-columns: 1fr 1fr; column-gap: 22px; color: var(--dim); font-size: calc(15px * var(--ts)); }
 @keyframes flip { from { translate: 0 -8px; opacity: 0; } }

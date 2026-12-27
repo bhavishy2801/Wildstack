@@ -3,7 +3,7 @@ import { HAND, type HandId } from '../../shared/hands.ts';
 import { ENH_IDS, bossDef, type DeckId } from '../../shared/content.ts';
 import type { Daily, Me, RoomView, ToClient, ToServer } from '../../shared/protocol.ts';
 import { play, setRain, setVolume, thunder } from './audio.ts';
-import { Street, type TierChoice } from './gfx/street.ts';
+import { HANDHELD, Street, type TierChoice } from './gfx/street.ts';
 import { BEAT, look, tierOf, type Effects, type MoodName } from './theme.ts';
 import { clearFx, flames } from './fx/particles.ts';
 import { onSlow } from './fx/spring.ts';
@@ -29,7 +29,7 @@ export type Toast = { id: number; text: string; bad: boolean };
 
 const DEFAULTS: Settings = {
   sound: 0.7, ambience: 0.4, graphics: 'auto', speed: 1, stats: false,
-  effects: navigator.hardwareConcurrency > 4 ? 'high' : 'medium', backdrop: 'flow', pace: 1, shake: 0.8, screen: 'soft', text: 1, contrast: false,
+  effects: navigator.hardwareConcurrency > 4 && !HANDHELD ? 'high' : 'medium', backdrop: 'flow', pace: 1, shake: 0.8, screen: 'soft', text: 1, contrast: false,
   motion: !matchMedia('(prefers-reduced-motion: reduce)').matches, flashes: !matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 function load<T>(key: string, fallback: T): T {

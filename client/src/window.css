@@ -1,7 +1,7 @@
 /* The logo, and every window: dialogs, lobby, results and the gallery. */
 
 /* ---------- logo ---------- */
-.logo { --fs: min(13.5vw, 25vh, 184px); font: 400 var(--fs)/.86 'Shrikhand', 'Barlow Condensed', serif; display: grid; justify-items: start; margin: 0 0 .16em -.04em; rotate: -4deg; transform-origin: 0 100%; }
+.logo { --fs: min(13.5vw, 20vh, 184px); font: 400 var(--fs)/.86 'Shrikhand', 'Barlow Condensed', serif; display: grid; justify-items: start; margin: 0 0 .16em -.04em; rotate: -4deg; transform-origin: 0 100%; }
 .word { position: relative; display: block; white-space: nowrap; } .word:last-child { margin: -.06em 0 0 .42em; }
 .word .front { position: absolute; inset: 0; }
 .logo i { display: inline-block; font-style: normal; position: relative; padding: .06em .16em .12em; margin: -.06em -.16em -.12em; transform-origin: 50% 88%; animation: plop .62s calc(var(--n) * 62ms + .1s) backwards; }

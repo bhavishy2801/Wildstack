@@ -8,7 +8,7 @@ import {
 import { HAND, evaluate } from '../../../shared/hands.ts';
 import { wildDef } from '../../../shared/wilds.ts';
 import { S, bossOf, bump, doAction, quitToMenu, savedRun, selected, set, skipPlayback, sortHand } from '../store.ts';
-import { fmt, fmtMult, handName, money } from '../format.ts';
+import { fit, fmt, fmtMult, handName, money } from '../format.ts';
 import { CHARM_ART, PACK_ART, SIGNAL_ART } from '../icons.ts';
 import { look, tierOf } from '../theme.ts';
 import { revealFx } from '../fx/stage.ts';
@@ -56,8 +56,8 @@ function Rail({ st }: { st: Game }) {
       {inRound && <div class="hand" aria-live="off">
         <div class="hname">{pb?.blocked ? pb.blocked : hand ? <>{HAND[hand].name} <small>level {pb?.lv ?? base!.lv}</small></> : <small>{st.phase === 'play' ? 'Select up to 5 cards' : ' '}</small>}</div>
         <div class={`calc${pb && (pb.part === 'clash' || pb.part === 'total') ? ' spent' : ''}`}>
-          <b class="chips" data-fx="chips"><Count value={chips} format={fmt} ms={140} /></b><i>×</i>
-          <b class="mult" data-fx="mult"><Count value={mult} format={fmtMult} ms={140} /></b>
+          <b class="chips" data-fx="chips" style={fit(fmt(chips))}><Count value={chips} format={fmt} ms={140} /></b><i>×</i>
+          <b class="mult" data-fx="mult" style={fit(Number.isInteger(mult) ? fmt(mult) : `${fmt(mult)}.00`)}><Count value={mult} format={fmtMult} ms={140} /></b>
         </div>
         <div class="calcl"><span>Chips</span><span>Mult</span></div>
       </div>}

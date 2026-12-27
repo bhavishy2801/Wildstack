@@ -10,6 +10,8 @@ export const TIERS: Record<Exclude<Tier, 'off'>, { scale: number; bloom: number;
   high: { scale: 0.67, bloom: 5, fps: 60, detail: 1, maxH: 1080 },
   ultra: { scale: 1, bloom: 6, fps: 60, detail: 1, maxH: 1440 },
 };
+/** Phones and tablets: small sharp screens with a modest graphics chip that slows down when it gets warm. */
+export const HANDHELD = matchMedia('(pointer: coarse) and (hover: none)').matches;
 const ORDER: Tier[] = ['off', 'low', 'medium', 'high', 'ultra'];
 
 export type View = 'street' | 'flow' | 'cards';
@@ -49,6 +51,11 @@ export class Street {
   private pal = new Float32Array(PALETTE.calm.flat());
   private nextBolt = 6;
   private onBolt: () => void;
+  /** Size of the canvas on the page. Measured by an observer, because the window size wobbles on phones. */
+  private boxW = 0;
+  private boxH = 0;
+  /** Last resort before turning off: the lowest tier at a smaller size. */
+  private thin = false;
   // Rolling frame statistics, pre-sized so the loop allocates nothing.
   private gaps = new Float32Array(90);
   private gapAt = 0;
@@ -61,16 +68,23 @@ export class Street {
   constructor(canvas: HTMLCanvasElement, onBolt: () => void) {
     this.canvas = canvas;
     this.onBolt = onBolt;
+    new ResizeObserver(([e]) => {
+      const r = e!.contentRect;
+      if (!r.width || !r.height) return; // hidden
+      this.boxW = r.width;
+      this.boxH = r.height;
+      if (this.still) this.wake();
+    }).observe(canvas);
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.drop(); });
     canvas.addEventListener('webglcontextrestored', () => { this.gl = null; this.setTier(this.auto ? 'auto' : this.tier, true); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.wake(); });
-    addEventListener('resize', () => { if (this.still) this.wake(); });
   }
 
   setTier(choice: TierChoice, force = false): void {
     this.auto = choice === 'auto';
-    const next = choice === 'auto' ? 'high' : choice;
+    const next = choice === 'auto' ? (HANDHELD ? 'medium' : 'high') : choice;
     if (next === this.tier && !force) return;
+    this.thin = false;
     this.apply(next);
   }
 
@@ -107,6 +121,11 @@ export class Street {
     if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) return false;
     this.gl = gl;
     try {
+      const probe = this.target(4, 4);
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.deleteTexture(probe.tex);
+      gl.deleteFramebuffer(probe.fbo);
+      if (!ok && !gl.isContextLost()) throw new Error('HDR targets are not supported');
       this.progs = {
         scene: this.program(SCENE, ['uRes', 'uTime', 'uRain', 'uHeat', 'uFlash', 'uDetail', 'uAccent']),
         flow: this.program(FLOW, ['uRes', 'uTime', 'uHeat', 'uRain', 'uDetail', 'uA', 'uB', 'uC']),
@@ -175,16 +194,18 @@ export class Street {
     this.chain = [];
     this.progs = null;
     this.deck = null;
+    // A lost canvas is black; hiding it shows the page's own backdrop until the picture is back.
+    this.canvas.hidden = true;
   }
 
   private resize(): void {
     const t = TIERS[this.tier as Exclude<Tier, 'off'>];
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round(innerWidth * dpr));
-    const h = Math.max(1, Math.round(innerHeight * dpr));
+    const w = Math.max(1, Math.round((this.boxW || innerWidth) * dpr));
+    const h = Math.max(1, Math.round((this.boxH || innerHeight) * dpr));
     // Card faces carry small print, so the menu keeps a sharper picture than the soft backgrounds need.
     const sharp = this.view === 'cards' && this.tier !== 'low' ? 0.67 : 0;
-    const k = Math.min(Math.max(t.scale, sharp), t.maxH / h);
+    const k = Math.min(Math.max(t.scale, sharp), t.maxH / h) * (this.thin ? 0.6 : 1);
     const sw = Math.max(2, Math.round(w * k));
     const sh = Math.max(2, Math.round(h * k));
     if (this.scene?.w === sw && this.scene.h === sh && this.canvas.width === w && this.canvas.height === h) return;
@@ -316,7 +337,7 @@ export class Street {
     gl.uniform1f(f['uBloomMix']!, bloom ? 0.16 : 0);
     gl.uniform1f(f['uExposure']!, 1.5);
     gl.uniform1f(f['uTime']!, this.still ? 0 : this.time);
-    gl.uniform1f(f['uDim']!, (this.view === 'flow' ? 1 : this.now.dim) * this.veil * (1 + (this.view === 'flow' ? this.flash * 0.7 : 0)));
+    gl.uniform1f(f['uDim']!, (this.view === 'flow' ? 1 : this.now.dim) * this.veil * (1 + (this.view === 'flow' ? this.flash * 0.35 : 0)));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (timing) { gl.endQuery(this.timer!.TIME_ELAPSED_EXT); this.pending = true; }
     if (this.pending && gl.getQueryParameter(this.query!, gl.QUERY_RESULT_AVAILABLE)) {
@@ -336,6 +357,7 @@ export class Street {
     const most = [...this.gaps].sort((a, b) => a - b).slice(0, Math.ceil(this.gapN * 0.9));
     const usual = most.reduce((n, g) => n + g, 0) / most.length;
     // Leaving "low" turns the scene off, so only do that when it is truly unusable.
-    if (usual > (1000 / fps) * (this.tier === 'low' ? 2.5 : 1.35)) this.apply(ORDER[ORDER.indexOf(this.tier) - 1]!);
+    if (usual <= (1000 / fps) * (this.tier === 'low' ? 2.5 : 1.35)) return;
+    if (this.tier === 'low' && !this.thin) { this.thin = true; this.apply('low'); } else this.apply(ORDER[ORDER.indexOf(this.tier) - 1]!);
   }
 }

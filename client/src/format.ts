@@ -10,6 +10,8 @@ export function fmt(n: number): string {
   return `${two.format(n / 10 ** e)}e${e}`;
 }
 export const fmtMult = (n: number): string => (n < 1e6 ? two.format(n) : fmt(n));
+/** Shrinks a long number so it always fits its box in the score panel. */
+export const fit = (text: string): { '--fit': number } => ({ '--fit': Math.min(1, 4.4 / text.length) });
 export const money = (n: number): string => (n < 0 ? `-$${-n}` : `$${n}`);
 export const cardName = (c: Card): string => `${RANK_NAME[c.r]} of ${SUITS[c.s]}${c.e ? `, ${ENH[c.e].name}` : ''}`;
 export const handName = (st: Game): string => (st.stats.bestHand ? HAND[st.stats.bestHand].name : 'None');
