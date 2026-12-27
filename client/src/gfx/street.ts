@@ -1,0 +1,294 @@
+import { DOWN, FINAL, SCENE, UP, VERT } from './shaders.ts';
+
+export type Tier = 'off' | 'low' | 'medium' | 'high' | 'ultra';
+export type TierChoice = 'auto' | Tier;
+export const TIERS: Record<Exclude<Tier, 'off'>, { scale: number; bloom: number; fps: number; detail: number; maxH: number }> = {
+  low: { scale: 0.4, bloom: 0, fps: 30, detail: 0, maxH: 480 },
+  medium: { scale: 0.5, bloom: 4, fps: 30, detail: 1, maxH: 720 },
+  high: { scale: 0.67, bloom: 5, fps: 60, detail: 1, maxH: 1080 },
+  ultra: { scale: 1, bloom: 6, fps: 60, detail: 1, maxH: 1440 },
+};
+const ORDER: Tier[] = ['off', 'low', 'medium', 'high', 'ultra'];
+
+export type Mood = { rain: number; heat: number; accent: [number, number, number]; storm: boolean; dim: number };
+export type Stats = { tier: Tier; width: number; height: number; fps: number; gpuMs: number | null; targetsMb: number };
+
+type Target = { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number };
+type Prog = { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
+
+/** Renders the street behind the game. If WebGL2 or HDR targets are missing it stays off and the CSS backdrop shows. */
+export class Street {
+  readonly mood: Mood = { rain: 0.6, heat: 0, accent: [1, 0.12, 0.1], storm: false, dim: 1 };
+  /** Lightning is only drawn while this is true. */
+  flashes = true;
+  still = false;
+  private canvas: HTMLCanvasElement;
+  private gl: WebGL2RenderingContext | null = null;
+  private progs: { scene: Prog; down: Prog; up: Prog; final: Prog } | null = null;
+  private scene: Target | null = null;
+  private chain: Target[] = [];
+  private tier: Tier = 'off';
+  private auto = false;
+  private raf = 0;
+  private last = 0;
+  private time = 40;
+  private now = { rain: 0.6, heat: 0, r: 1, g: 0.12, b: 0.1, dim: 1 };
+  private flash = 0;
+  private nextBolt = 6;
+  private onBolt: () => void;
+  // Rolling frame statistics, pre-sized so the loop allocates nothing.
+  private gaps = new Float32Array(90);
+  private gapAt = 0;
+  private gapN = 0;
+  private timer: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null = null;
+  private query: WebGLQuery | null = null;
+  private pending = false;
+  private gpuMs: number | null = null;
+
+  constructor(canvas: HTMLCanvasElement, onBolt: () => void) {
+    this.canvas = canvas;
+    this.onBolt = onBolt;
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.drop(); });
+    canvas.addEventListener('webglcontextrestored', () => { this.gl = null; this.setTier(this.auto ? 'auto' : this.tier, true); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.wake(); });
+    addEventListener('resize', () => { if (this.still) this.wake(); });
+  }
+
+  setTier(choice: TierChoice, force = false): void {
+    this.auto = choice === 'auto';
+    const next = choice === 'auto' ? 'high' : choice;
+    if (next === this.tier && !force) return;
+    this.apply(next);
+  }
+
+  private apply(t: Tier): void {
+    this.tier = t !== 'off' && !this.init() ? 'off' : t;
+    this.gapN = 0;
+    this.gapAt = 0;
+    this.gpuMs = null;
+    this.free();
+    this.canvas.hidden = this.tier === 'off';
+    this.wake();
+  }
+
+  wake(): void {
+    cancelAnimationFrame(this.raf);
+    this.last = 0;
+    if (this.tier !== 'off') this.raf = requestAnimationFrame(this.frame);
+  }
+
+  stats(): Stats {
+    let s = 0;
+    for (let i = 0; i < this.gapN; i++) s += this.gaps[i]!;
+    const bytes = [this.scene, ...this.chain].reduce((n, t) => n + (t ? t.w * t.h * 8 : 0), 0);
+    return {
+      tier: this.tier, width: this.scene?.w ?? 0, height: this.scene?.h ?? 0,
+      fps: this.gapN ? (1000 * this.gapN) / s : 0, gpuMs: this.gpuMs, targetsMb: bytes / 1048576,
+    };
+  }
+
+  private init(): boolean {
+    if (this.gl && !this.gl.isContextLost()) return this.progs !== null;
+    const gl = this.canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) return false;
+    this.gl = gl;
+    try {
+      this.progs = {
+        scene: this.program(SCENE, ['uRes', 'uTime', 'uRain', 'uHeat', 'uFlash', 'uDetail', 'uAccent']),
+        down: this.program(DOWN, ['uTex', 'uTexel', 'uFirst']),
+        up: this.program(UP, ['uTex', 'uTexel', 'uMix']),
+        final: this.program(FINAL, ['uTex', 'uBloom', 'uBloomMix', 'uExposure', 'uTime', 'uDim']),
+      };
+    } catch (e) {
+      console.error('Street renderer is off:', e);
+      this.progs = null;
+      return false;
+    }
+    gl.bindVertexArray(gl.createVertexArray());
+    this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2') as typeof this.timer;
+    this.query = this.timer ? gl.createQuery() : null;
+    this.pending = false;
+    return true;
+  }
+
+  private program(frag: string, names: string[]): Prog {
+    const gl = this.gl!;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]] as const) {
+      const s = gl.createShader(type)!;
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s) ?? 'compile failed');
+      gl.attachShader(p, s);
+      gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p) ?? 'link failed');
+    return { p, u: Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(p, n)])) };
+  }
+
+  private target(w: number, h: number): Target {
+    const gl = this.gl!;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo, w, h };
+  }
+
+  private free(): void {
+    for (const t of [this.scene, ...this.chain]) {
+      if (t && this.gl) { this.gl.deleteTexture(t.tex); this.gl.deleteFramebuffer(t.fbo); }
+    }
+    this.scene = null;
+    this.chain = [];
+  }
+
+  private drop(): void {
+    cancelAnimationFrame(this.raf);
+    this.scene = null;
+    this.chain = [];
+    this.progs = null;
+  }
+
+  private resize(): void {
+    const t = TIERS[this.tier as Exclude<Tier, 'off'>];
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(innerWidth * dpr));
+    const h = Math.max(1, Math.round(innerHeight * dpr));
+    const k = Math.min(t.scale, t.maxH / h);
+    const sw = Math.max(2, Math.round(w * k));
+    const sh = Math.max(2, Math.round(h * k));
+    if (this.scene?.w === sw && this.scene.h === sh && this.canvas.width === w && this.canvas.height === h) return;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.free();
+    this.scene = this.target(sw, sh);
+    for (let i = 1; i <= t.bloom && sh >> i >= 4; i++) this.chain.push(this.target(Math.max(1, sw >> i), Math.max(1, sh >> i)));
+  }
+
+  private use(p: Prog, to: Target | null, from: Target): void {
+    const gl = this.gl!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.fbo : null);
+    gl.viewport(0, 0, to ? to.w : this.canvas.width, to ? to.h : this.canvas.height);
+    gl.useProgram(p.p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, from.tex);
+    gl.uniform1i(p.u['uTex']!, 0);
+    if (p.u['uTexel']) gl.uniform2f(p.u['uTexel'], 1 / from.w, 1 / from.h);
+  }
+
+  private frame = (ms: number): void => {
+    if (document.hidden) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const cfg = TIERS[this.tier as Exclude<Tier, 'off'>];
+    const gap = this.last ? ms - this.last : 16;
+    // Skip ticks above the tier's rate; half a display frame of slack keeps the pace even.
+    if (this.last && gap < 1000 / cfg.fps - 5) return;
+    if (this.last && gap < 250) {
+      this.gaps[this.gapAt] = gap;
+      this.gapAt = (this.gapAt + 1) % this.gaps.length;
+      this.gapN = Math.min(this.gapN + 1, this.gaps.length);
+    }
+    this.last = ms;
+    const dt = Math.min(gap / 1000, 0.1);
+    this.time += dt;
+    this.ease(dt);
+    this.resize();
+    this.draw();
+    this.adapt(cfg.fps);
+    if (this.still) cancelAnimationFrame(this.raf);
+  };
+
+  private ease(dt: number): void {
+    const n = this.now;
+    const m = this.mood;
+    const k = this.still ? 1 : 1 - Math.exp(-dt * 1.4);
+    n.rain += (m.rain - n.rain) * k;
+    n.r += (m.accent[0] - n.r) * k;
+    n.g += (m.accent[1] - n.g) * k;
+    n.b += (m.accent[2] - n.b) * k;
+    n.dim += (m.dim - n.dim) * k;
+    n.heat += (m.heat - n.heat) * (this.still ? 1 : 1 - Math.exp(-dt * 6));
+    m.heat *= Math.exp(-dt * 1.1);
+    this.flash *= Math.exp(-dt * 7);
+    this.nextBolt -= dt;
+    if (m.storm && !this.still && this.nextBolt < 0) {
+      this.nextBolt = 7 + Math.random() * 12;
+      if (this.flashes) this.flash = 0.7 + Math.random() * 0.5;
+      this.onBolt();
+    }
+  }
+
+  private draw(): void {
+    const gl = this.gl!;
+    const P = this.progs;
+    const scene = this.scene;
+    if (!P || !scene) return;
+    const timing = this.timer !== null && this.query !== null && !this.pending;
+    if (timing) gl.beginQuery(this.timer!.TIME_ELAPSED_EXT, this.query!);
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
+    gl.viewport(0, 0, scene.w, scene.h);
+    gl.useProgram(P.scene.p);
+    const u = P.scene.u;
+    gl.uniform2f(u['uRes']!, scene.w, scene.h);
+    gl.uniform1f(u['uTime']!, this.time);
+    gl.uniform1f(u['uRain']!, this.now.rain);
+    gl.uniform1f(u['uHeat']!, this.now.heat);
+    gl.uniform1f(u['uFlash']!, this.flash);
+    gl.uniform1f(u['uDetail']!, TIERS[this.tier as Exclude<Tier, 'off'>].detail);
+    gl.uniform3f(u['uAccent']!, this.now.r, this.now.g, this.now.b);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    let from = scene;
+    for (let i = 0; i < this.chain.length; i++) {
+      this.use(P.down, this.chain[i]!, from);
+      gl.uniform1f(P.down.u['uFirst']!, i === 0 ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      from = this.chain[i]!;
+    }
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    for (let i = this.chain.length - 1; i > 0; i--) {
+      this.use(P.up, this.chain[i - 1]!, this.chain[i]!);
+      gl.uniform1f(P.up.u['uMix']!, 0.55);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.disable(gl.BLEND);
+    this.use(P.final, null, scene);
+    const bloom = this.chain[0];
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, (bloom ?? scene).tex);
+    const f = P.final.u;
+    gl.uniform1i(f['uBloom']!, 1);
+    gl.uniform1f(f['uBloomMix']!, bloom ? 0.16 : 0);
+    gl.uniform1f(f['uExposure']!, 1.5);
+    gl.uniform1f(f['uTime']!, this.still ? 0 : this.time);
+    gl.uniform1f(f['uDim']!, this.now.dim);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (timing) { gl.endQuery(this.timer!.TIME_ELAPSED_EXT); this.pending = true; }
+    if (this.pending && gl.getQueryParameter(this.query!, gl.QUERY_RESULT_AVAILABLE)) {
+      if (!gl.getParameter(this.timer!.GPU_DISJOINT_EXT)) {
+        const v = (gl.getQueryParameter(this.query!, gl.QUERY_RESULT) as number) / 1e6;
+        this.gpuMs = this.gpuMs === null ? v : this.gpuMs * 0.9 + v * 0.1;
+      }
+      this.pending = false;
+    }
+  }
+
+  /** In auto mode, step down one tier when frames run clearly late. Never steps back up, so it cannot oscillate. */
+  private adapt(fps: number): void {
+    if (!this.auto || this.gapN < this.gaps.length) return;
+    let s = 0;
+    for (let i = 0; i < this.gapN; i++) s += this.gaps[i]!;
+    // Leaving "low" turns the scene off, so only do that when it is truly unusable.
+    if (s / this.gapN > (1000 / fps) * (this.tier === 'low' ? 2.5 : 1.35)) this.apply(ORDER[ORDER.indexOf(this.tier) - 1]!);
+  }
+}

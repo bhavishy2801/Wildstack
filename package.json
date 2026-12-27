@@ -1,0 +1,36 @@
+{
+  "name": "wildstack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A poker roguelike for the browser: solo runs, daily challenge, online versus and co-op.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/main.ts",
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/main.ts --prod",
+    "check": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.ts\"",
+    "test:postgres": "node --disable-warning=ExperimentalWarning --env-file-if-exists=tests/postgres.env --test tests/online.test.ts",
+    "balance": "node tests/balance.ts",
+    "bot": "node tests/bot-player.ts"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^6.0.1",
+    "@fontsource/tilt-neon": "^6.0.1",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "preact": "^11.3.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

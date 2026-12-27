@@ -1,0 +1,28 @@
+# Render settings: one free server in Singapore. Accounts and results live in a Neon Postgres database.
+services:
+  - type: web
+    runtime: node
+    name: wildstack
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node --disable-warning=ExperimentalWarning server/main.ts --prod
+    healthCheckPath: /healthz
+    # A deploy ends matches in progress, so it only happens when asked for.
+    autoDeployTrigger: 'off'
+    domains:
+      - wildstack.bhavishy.dev
+    envVars:
+      - key: NODE_VERSION
+        value: 22.23.2
+      - key: PUBLIC_URL
+        value: https://wildstack.bhavishy.dev
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      # Render asks for these three. They are never stored in this file.
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
