@@ -1,4 +1,6 @@
-import { DOWN, FINAL, SCENE, UP, VERT } from './shaders.ts';
+import { PALETTE, type MoodName } from '../theme.ts';
+import { CARD_FRAG, CARD_NAMES, CARD_VERT, DeckScene, HALL, HALL_NAMES } from './deck.ts';
+import { DOWN, FINAL, FLOW, SCENE, UP, VERT } from './shaders.ts';
 
 export type Tier = 'off' | 'low' | 'medium' | 'high' | 'ultra';
 export type TierChoice = 'auto' | Tier;
@@ -10,7 +12,8 @@ export const TIERS: Record<Exclude<Tier, 'off'>, { scale: number; bloom: number;
 };
 const ORDER: Tier[] = ['off', 'low', 'medium', 'high', 'ultra'];
 
-export type Mood = { rain: number; heat: number; accent: [number, number, number]; storm: boolean; dim: number };
+export type View = 'street' | 'flow' | 'cards';
+export type Mood = { rain: number; heat: number; accent: [number, number, number]; storm: boolean; dim: number; view: View; palette: MoodName };
 export type Stats = { tier: Tier; width: number; height: number; fps: number; gpuMs: number | null; targetsMb: number };
 
 type Target = { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number };
@@ -18,13 +21,15 @@ type Prog = { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
 
 /** Renders the street behind the game. If WebGL2 or HDR targets are missing it stays off and the CSS backdrop shows. */
 export class Street {
-  readonly mood: Mood = { rain: 0.6, heat: 0, accent: [1, 0.12, 0.1], storm: false, dim: 1 };
+  readonly mood: Mood = { rain: 0.6, heat: 0, accent: [1, 0.12, 0.1], storm: false, dim: 1, view: 'street', palette: 'calm' };
   /** Lightning is only drawn while this is true. */
   flashes = true;
   still = false;
+  /** Speed of the flowing background, 0 to 1.5. */
+  pace = 1;
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null = null;
-  private progs: { scene: Prog; down: Prog; up: Prog; final: Prog } | null = null;
+  private progs: { scene: Prog; flow: Prog; down: Prog; up: Prog; final: Prog; hall: Prog; card: Prog } | null = null;
   private scene: Target | null = null;
   private chain: Target[] = [];
   private tier: Tier = 'off';
@@ -34,6 +39,12 @@ export class Street {
   private time = 40;
   private now = { rain: 0.6, heat: 0, r: 1, g: 0.12, b: 0.1, dim: 1 };
   private flash = 0;
+  private warm = 0;
+  private view: View = 'street';
+  private deck: DeckScene | null = null;
+  private veil = 1;
+  private flowTime = 20;
+  private pal = new Float32Array(PALETTE.calm.flat());
   private nextBolt = 6;
   private onBolt: () => void;
   // Rolling frame statistics, pre-sized so the loop allocates nothing.
@@ -65,6 +76,7 @@ export class Street {
     this.tier = t !== 'off' && !this.init() ? 'off' : t;
     this.gapN = 0;
     this.gapAt = 0;
+    this.warm = 0;
     this.gpuMs = null;
     this.free();
     this.canvas.hidden = this.tier === 'off';
@@ -95,10 +107,14 @@ export class Street {
     try {
       this.progs = {
         scene: this.program(SCENE, ['uRes', 'uTime', 'uRain', 'uHeat', 'uFlash', 'uDetail', 'uAccent']),
+        flow: this.program(FLOW, ['uRes', 'uTime', 'uHeat', 'uRain', 'uDetail', 'uA', 'uB', 'uC']),
         down: this.program(DOWN, ['uTex', 'uTexel', 'uFirst']),
         up: this.program(UP, ['uTex', 'uTexel', 'uMix']),
         final: this.program(FINAL, ['uTex', 'uBloom', 'uBloomMix', 'uExposure', 'uTime', 'uDim']),
+        hall: this.program(HALL, HALL_NAMES),
+        card: this.program(CARD_FRAG, CARD_NAMES, CARD_VERT),
       };
+      this.deck = new DeckScene(gl, () => { if (this.still) this.wake(); });
     } catch (e) {
       console.error('Street renderer is off:', e);
       this.progs = null;
@@ -111,10 +127,10 @@ export class Street {
     return true;
   }
 
-  private program(frag: string, names: string[]): Prog {
+  private program(frag: string, names: readonly string[], vert = VERT): Prog {
     const gl = this.gl!;
     const p = gl.createProgram();
-    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]] as const) {
+    for (const [type, src] of [[gl.VERTEX_SHADER, vert], [gl.FRAGMENT_SHADER, frag]] as const) {
       const s = gl.createShader(type)!;
       gl.shaderSource(s, src);
       gl.compileShader(s);
@@ -148,6 +164,7 @@ export class Street {
     }
     this.scene = null;
     this.chain = [];
+    this.deck?.free();
   }
 
   private drop(): void {
@@ -155,6 +172,7 @@ export class Street {
     this.scene = null;
     this.chain = [];
     this.progs = null;
+    this.deck = null;
   }
 
   private resize(): void {
@@ -162,7 +180,9 @@ export class Street {
     const dpr = Math.min(devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(innerWidth * dpr));
     const h = Math.max(1, Math.round(innerHeight * dpr));
-    const k = Math.min(t.scale, t.maxH / h);
+    // Card faces carry small print, so the menu keeps a sharper picture than the soft backgrounds need.
+    const sharp = this.view === 'cards' && this.tier !== 'low' ? 0.67 : 0;
+    const k = Math.min(Math.max(t.scale, sharp), t.maxH / h);
     const sw = Math.max(2, Math.round(w * k));
     const sh = Math.max(2, Math.round(h * k));
     if (this.scene?.w === sw && this.scene.h === sh && this.canvas.width === w && this.canvas.height === h) return;
@@ -191,7 +211,9 @@ export class Street {
     const gap = this.last ? ms - this.last : 16;
     // Skip ticks above the tier's rate; half a display frame of slack keeps the pace even.
     if (this.last && gap < 1000 / cfg.fps - 5) return;
-    if (this.last && gap < 250) {
+    // Frames from the first seconds are late because the page is still loading, so they say nothing about the machine.
+    this.warm = this.last ? this.warm + gap : this.warm;
+    if (this.last && gap < 250 && this.warm > 3000) {
       this.gaps[this.gapAt] = gap;
       this.gapAt = (this.gapAt + 1) % this.gaps.length;
       this.gapN = Math.min(this.gapN + 1, this.gaps.length);
@@ -217,6 +239,15 @@ export class Street {
     n.dim += (m.dim - n.dim) * k;
     n.heat += (m.heat - n.heat) * (this.still ? 1 : 1 - Math.exp(-dt * 6));
     m.heat *= Math.exp(-dt * 1.1);
+    this.flowTime += dt * this.pace * (1 + n.heat * 2.2);
+    const want = PALETTE[m.palette];
+    const slow = this.still ? 1 : 1 - Math.exp(-dt * 2.2);
+    for (let i = 0; i < 9; i++) this.pal[i]! += (want[Math.floor(i / 3)]![i % 3]! - this.pal[i]!) * slow;
+    // Dip to dark before changing between the street and the water.
+    if (this.view !== m.view) {
+      this.veil = this.still ? 0 : Math.max(0, this.veil - dt * 5);
+      if (this.veil === 0) { this.view = m.view; for (let i = 0; i < 9; i++) this.pal[i] = want[Math.floor(i / 3)]![i % 3]!; if (this.still) this.veil = 1; }
+    } else this.veil = Math.min(1, this.veil + dt * 2.6);
     this.flash *= Math.exp(-dt * 7);
     this.nextBolt -= dt;
     if (m.storm && !this.still && this.nextBolt < 0) {
@@ -236,16 +267,28 @@ export class Street {
     gl.disable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
     gl.viewport(0, 0, scene.w, scene.h);
-    gl.useProgram(P.scene.p);
-    const u = P.scene.u;
+    const flow = this.view === 'flow';
+    if (this.view === 'cards') this.deck!.draw(P.hall, P.card, scene, this.tier === 'low' ? 0 : 4, this.last / 1000, this.still);
+    else {
+    const now = flow ? P.flow : P.scene;
+    gl.useProgram(now.p);
+    const u = now.u;
     gl.uniform2f(u['uRes']!, scene.w, scene.h);
-    gl.uniform1f(u['uTime']!, this.time);
+    gl.uniform1f(u['uTime']!, flow ? this.flowTime : this.time);
     gl.uniform1f(u['uRain']!, this.now.rain);
     gl.uniform1f(u['uHeat']!, this.now.heat);
-    gl.uniform1f(u['uFlash']!, this.flash);
     gl.uniform1f(u['uDetail']!, TIERS[this.tier as Exclude<Tier, 'off'>].detail);
-    gl.uniform3f(u['uAccent']!, this.now.r, this.now.g, this.now.b);
+    if (flow) {
+      const c = this.pal;
+      gl.uniform3f(u['uA']!, c[0]!, c[1]!, c[2]!);
+      gl.uniform3f(u['uB']!, c[3]!, c[4]!, c[5]!);
+      gl.uniform3f(u['uC']!, c[6]!, c[7]!, c[8]!);
+    } else {
+      gl.uniform1f(u['uFlash']!, this.flash);
+      gl.uniform3f(u['uAccent']!, this.now.r, this.now.g, this.now.b);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
 
     let from = scene;
     for (let i = 0; i < this.chain.length; i++) {
@@ -271,7 +314,7 @@ export class Street {
     gl.uniform1f(f['uBloomMix']!, bloom ? 0.16 : 0);
     gl.uniform1f(f['uExposure']!, 1.5);
     gl.uniform1f(f['uTime']!, this.still ? 0 : this.time);
-    gl.uniform1f(f['uDim']!, this.now.dim);
+    gl.uniform1f(f['uDim']!, (this.view === 'flow' ? 1 : this.now.dim) * this.veil * (1 + (this.view === 'flow' ? this.flash * 0.7 : 0)));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (timing) { gl.endQuery(this.timer!.TIME_ELAPSED_EXT); this.pending = true; }
     if (this.pending && gl.getQueryParameter(this.query!, gl.QUERY_RESULT_AVAILABLE)) {

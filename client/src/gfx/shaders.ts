@@ -307,6 +307,68 @@ void main() {
   color = vec4(min(max(c, 0.0), 200.0), 1.0);
 }`;
 
+/**
+ * The table background: neon light seen through moving rainwater, looking straight down at the street.
+ * Noise is bent by noise, wound round the middle, and crossed by ripples from falling drops.
+ */
+export const FLOW = `#version 300 es
+precision highp float;
+in vec2 uv;
+out vec4 color;
+uniform vec2 uRes;
+uniform float uTime, uHeat, uRain, uDetail;
+uniform vec3 uA, uB, uC;
+float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec2 h22(vec2 p) { vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+  float a = 0.5, s = 0.0;
+  int n = uDetail > 0.5 ? 4 : 2;
+  for (int i = 0; i < n; i++) { s += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
+  return s;
+}
+/** Slope of the ring spreading from one drop per grid cell. */
+vec2 drops(vec2 p, float t, float seed) {
+  vec2 g = floor(p), sum = vec2(0.0);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 c = g + vec2(x, y);
+    float k = h21(c + seed), life = fract(t * 0.42 + k), n = floor(t * 0.42 + k);
+    if (h21(c + n * 7.3 + seed) > uRain) continue;
+    vec2 d = p - c - 0.2 - 0.6 * h22(c + n * 3.1 + seed);
+    float r = length(d), w = r - life * 1.15;
+    sum += d / max(r, 0.05) * sin(w * 34.0) * exp(-w * w * 90.0) * (1.0 - life) * (1.0 - life);
+  }
+  return sum;
+}
+void main() {
+  vec2 p = (uv - 0.5) * vec2(uRes.x / uRes.y, 1.0);
+  float t = uTime * 0.16;
+  vec2 rip = drops(p * 3.6, uTime, 1.0);
+  if (uDetail > 0.5) rip += drops(p * 6.1 + 4.0, uTime * 1.2, 9.0) * 0.6;
+  vec2 q = p + rip * 0.035;
+  float r = length(q);
+  float a = 2.3 * exp(-r * 1.9) + t * 0.55 + uHeat * 0.35 * exp(-r * 3.0);
+  q = mat2(cos(a), sin(a), -sin(a), cos(a)) * q;
+  q.x *= 0.8;
+  vec2 w = vec2(fbm(q * 2.1 + vec2(t, -t * 0.6)), fbm(q * 2.1 + vec2(5.2 - t * 0.7, 1.3 + t * 0.4)));
+  vec2 z = q * 1.7 + 2.4 * w + rip * 0.05;
+  float f = fbm(z + vec2(-t * 0.5, t * 0.8));
+  // Thin bright lines where the bent noise crosses fixed heights, like light caught in the folds of the water.
+  float e = abs(fract(f * 4.2 + w.x * 1.1) - 0.5) * 2.0;
+  float line = pow(e, 9.0), soft = pow(e, 2.5);
+  vec3 tube = mix(uC, uC.zxy * vec3(0.9, 0.7, 0.8), smoothstep(0.42, 0.72, w.y) * 0.55);
+  vec3 c = uA + uB * smoothstep(0.22, 0.78, f) + uB * soft * 0.7 + tube * line * (0.42 + 0.7 * smoothstep(0.35, 0.7, w.x)) * (1.0 + 1.5 * uHeat);
+  c += tube * abs(rip.x + rip.y) * 0.16;
+  // Quiet in the middle, where the cards and numbers are.
+  float edge = length(p * vec2(0.72, 1.0));
+  c *= mix(0.34, 1.05, smoothstep(0.08, 0.72, edge)) * (1.0 + 0.45 * uHeat);
+  color = vec4(c, 1.0);
+}`;
+
 /** 13-tap downsample. The first pass weights by brightness (Karis) so single hot pixels do not flicker. */
 export const DOWN = `#version 300 es
 precision highp float;

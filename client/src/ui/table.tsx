@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { BOSSES, CHARMS, EDITION, ENH, TABLES, TIPS } from '../../../shared/content.ts';
 import {
   FINAL_ROUND, canPay, districtOf, handBase, isBossRound, isOff, pocketSlots, rerollCost, rulesOf, sellValue, slotOf, targetFor, wildSlots,
@@ -8,12 +9,16 @@ import { HAND, evaluate } from '../../../shared/hands.ts';
 import { wildDef } from '../../../shared/wilds.ts';
 import { S, bossOf, bump, doAction, quitToMenu, savedRun, selected, set, skipPlayback, sortHand } from '../store.ts';
 import { fmt, fmtMult, handName, money } from '../format.ts';
-import { CHARM_ART, SIGNAL_ART } from '../icons.ts';
-import { Fan, StepLabel, Tile, WildTile, describe } from './cards.tsx';
+import { CHARM_ART, PACK_ART, SIGNAL_ART } from '../icons.ts';
+import { look, tierOf } from '../theme.ts';
+import { revealFx } from '../fx/stage.ts';
+import { play } from '../audio.ts';
+import { Fan, Neon, StepLabel, Tile, Tilt, WildTile, describe } from './cards.tsx';
+import { Count, PACK_MS, Rich, beat } from './show.tsx';
 import { RoundResultPanel, Standings } from './online.tsx';
 
-const Stat = ({ label, value, cls }: { label: string; value: ComponentChildren; cls?: string }) => (
-  <div class={`stat ${cls ?? ''}`}><span>{label}</span><b>{value}</b></div>
+const Stat = ({ label, value, cls, fx }: { label: string; value: ComponentChildren; cls?: string; fx?: string }) => (
+  <div class={`stat ${cls ?? ''}`} data-fx={fx}><span>{label}</span><b>{value}</b></div>
 );
 
 function Rail({ st }: { st: Game }) {
@@ -26,7 +31,7 @@ function Rail({ st }: { st: Game }) {
   const hand = pb?.hand ?? res?.type;
   const chips = pb ? pb.chips : (base?.chips ?? 0);
   const mult = pb ? pb.mult : (base?.mult ?? 0);
-  const score = pb?.total != null ? pb.base + pb.total : st.score;
+  const score = pb?.part === 'bank' ? pb.base + (pb.total ?? 0) : st.score;
   const slot = slotOf(st.round);
   const boss = slot === 2 ? bossOf(st) : null;
   const inRound = st.phase === 'play' || st.phase === 'wait' || !!pb;
@@ -37,34 +42,34 @@ function Rail({ st }: { st: Game }) {
       <header class={boss ? 'where boss' : 'where'}>
         <small>District {districtOf(st.round)}, table {slot + 1} of 3</small>
         <h2>{boss ? boss.name : TABLES[slot].name}</h2>
-        {boss && <p>{boss.desc}</p>}
+        {boss && <p><Rich text={boss.desc} /></p>}
       </header>
       {st.mode !== 'versus' && inRound && (
         <div class="goal">
           <Stat label={team ? 'Team target' : 'Target'} value={fmt(goal)} />
-          <div class="bar" role="progressbar" aria-label="Progress to target" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, have / (goal || 1)) * 100)}>
+          <div class={`bar${have >= goal && goal > 0 ? ' full' : ''}`} role="progressbar" aria-label="Progress to target" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(1, have / (goal || 1)) * 100)}>
             <i style={{ width: `${Math.min(100, (have / (goal || 1)) * 100)}%` }} />
           </div>
         </div>
       )}
-      {inRound && <Stat label={team ? 'Your score' : 'Score'} value={<span key={score} class="flip">{fmt(score)}</span>} cls="score" />}
+      {inRound && <Stat label={team ? 'Your score' : 'Score'} value={<Count value={score} format={fmt} ms={420} />} cls="score" fx="score" />}
       {inRound && <div class="hand" aria-live="off">
         <div class="hname">{pb?.blocked ? pb.blocked : hand ? <>{HAND[hand].name} <small>level {pb?.lv ?? base!.lv}</small></> : <small>{st.phase === 'play' ? 'Select up to 5 cards' : ' '}</small>}</div>
-        <div class="calc">
-          <b class={`chips${pb?.active?.k === 'chips' ? ' bump' : ''}`}>{fmt(chips)}</b><i>×</i>
-          <b class={`mult${pb?.active?.k === 'mult' || pb?.active?.k === 'times' ? ' bump' : ''}`}>{fmtMult(mult)}</b>
+        <div class={`calc${pb && (pb.part === 'clash' || pb.part === 'total') ? ' spent' : ''}`}>
+          <b class="chips" data-fx="chips"><Count value={chips} format={fmt} ms={140} /></b><i>×</i>
+          <b class="mult" data-fx="mult"><Count value={mult} format={fmtMult} ms={140} /></b>
         </div>
         <div class="calcl"><span>Chips</span><span>Mult</span></div>
       </div>}
       <div class="trio">
         {inRound && <Stat label="Hands" value={pb ? st.hands - 1 : st.hands} cls="hands" />}
         {inRound && <Stat label="Discards" value={st.discards} cls="discards" />}
-        <Stat label="Money" value={<span key={st.money} class="flip">{money(st.money)}</span>} cls="cash" />
+        <Stat label="Money" value={<Count value={st.money} format={money} />} cls="cash" fx="cash" />
       </div>
       <nav>
         <button type="button" class="btn quiet" onClick={() => set({ dialog: 'info' })}>Run info</button>
         <button type="button" class="btn quiet" onClick={() => set({ dialog: 'options' })}>Options</button>
-        <button type="button" class="btn quiet" onClick={() => set({ dialog: online ? 'leave' : 'quit' })}>{online ? 'Leave' : 'Menu'}</button>
+        <button type="button" class="btn quiet" onClick={() => (S.screen === 'gallery' ? quitToMenu() : set({ dialog: online ? 'leave' : 'quit' }))}>{online ? 'Leave' : 'Menu'}</button>
       </nav>
     </aside>
   );
@@ -76,14 +81,23 @@ function Owned({ st, id, name, body, children, actions, off, label }: {
   st: Game; id: number; name: string; body: string; children: ComponentChildren; actions: ComponentChildren; off?: boolean; label: string;
 }) {
   const open = S.focus === id;
+  const tip = useRef<HTMLDivElement>(null);
+  // Keep the description inside the window, whichever tile it hangs from.
+  const fit = (): void => { requestAnimationFrame(() => {
+    const el = tip.current;
+    if (!el) return;
+    el.style.setProperty('--nudge', '0px');
+    const r = el.getBoundingClientRect();
+    if (r.width) el.style.setProperty('--nudge', `${Math.round(Math.max(8 - r.left, Math.min(0, innerWidth - 8 - r.right)))}px`);
+  }); };
   const active = S.play?.active?.t === 'wild' && S.play.active.id === id ? S.play.active : null;
   return (
-    <div class={`owned${open ? ' open' : ''}${active ? ' hit' : ''}${off ? ' off' : ''}`}>
-      <button type="button" class="face" aria-expanded={open} aria-label={`${label}: ${name}. ${body}`} onClick={() => set({ focus: open ? null : id })}>{children}</button>
+    <div class={`owned${open ? ' open' : ''}${active ? ' hit' : ''}${off ? ' off' : ''}`} data-own={id} onPointerEnter={fit} onFocusCapture={fit}>
+      <button type="button" class="face" aria-expanded={open} aria-label={`${label}: ${name}. ${body}`} onClick={() => { set({ focus: open ? null : id }); fit(); }}><Tilt>{children}</Tilt></button>
       {active && <StepLabel s={active} n={active.c + active.m} />}
-      <div class="tip panel">
+      <div class="tip panel" ref={tip}>
         <strong>{name}</strong>
-        <p>{body}</p>
+        <p><Rich text={body} /></p>
         {off && <p class="warn">Switched off by the boss</p>}
         {open && canArrange(st) && <div class="acts">{actions}</div>}
       </div>
@@ -168,10 +182,10 @@ function Select({ st }: { st: Game }) {
         const past = round < st.round;
         const boss = i === 2 ? BOSSES[st.boss] : null;
         return (
-          <article key={i} class={`tcard panel${now ? ' now' : ''}${past ? ' past' : ''}${boss ? ' boss' : ''}`}>
+          <article key={i} class={`tcard panel${now ? ' now' : ''}${past ? ' past' : ''}${boss ? ' boss' : ''}`} style={{ '--i': i }}>
             <small>{past ? 'Done' : now ? 'Next up' : 'Later'}</small>
             <h3>{boss ? boss.name : t.name}</h3>
-            {boss && <p class="rule">{boss.desc}</p>}
+            {boss && <p class="rule"><Rich text={boss.desc} /></p>}
             <p class="need">Score at least<b>{fmt(targetFor(round, st.boss))}</b></p>
             <p class="pay">Pays ${t.pay}</p>
             {now && <button type="button" class="btn go big" onClick={() => doAction({ a: 'start' })}>Sit down</button>}
@@ -205,12 +219,12 @@ function Receipt({ st }: { st: Game }) {
   );
 }
 
-function Goods({ item, st, verb, act, disabled }: { item: ShopItem; st: Game; verb: string; act: () => void; disabled: boolean }) {
+function Goods({ item, st, verb, act, disabled, i = 0 }: { i?: number; item: ShopItem; st: Game; verb: string; act: () => void; disabled: boolean }) {
   const d = describe(item, st);
   return (
-    <article class="goods">
-      {d.tile}
-      <div class="about"><strong>{d.name}</strong><small>{d.kind}</small><p>{d.desc}</p></div>
+    <article class="goods" style={{ '--i': i }}>
+      <Tilt>{d.tile}</Tilt>
+      <div class="about"><strong>{d.name}</strong><small>{d.kind}</small><p><Rich text={d.desc} /></p></div>
       <button type="button" class="btn go" disabled={disabled} aria-label={`${verb} ${d.name}`} onClick={act}>{verb}</button>
     </article>
   );
@@ -218,8 +232,8 @@ function Goods({ item, st, verb, act, disabled }: { item: ShopItem; st: Game; ve
 
 function Shop({ st }: { st: Game }) {
   const shop = st.shop!;
-  const buy = (i: ShopItem) => (
-    <Goods key={i.id} item={i} st={st} verb={i.cost ? `Buy $${i.cost}` : 'Take it'} disabled={!canPay(st, i.cost) || S.waiting} act={() => doAction({ a: 'buy', i: i.id })} />
+  const buy = (i: ShopItem, n: number) => (
+    <Goods key={i.id} i={n} item={i} st={st} verb={i.cost ? `Buy $${i.cost}` : 'Take it'} disabled={!canPay(st, i.cost) || S.waiting} act={() => doAction({ a: 'buy', i: i.id })} />
   );
   const shelf = shop.items.filter((i) => i.kind !== 'pack' && i.kind !== 'upgrade');
   const rest = shop.items.filter((i) => i.kind === 'pack' || i.kind === 'upgrade');
@@ -240,6 +254,22 @@ function Shop({ st }: { st: Game }) {
 
 function Pack({ st }: { st: Game }) {
   const p = st.pack!;
+  const [open, setOpen] = useState(!look.motion);
+  const tear = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (open) return;
+    play('open');
+    let done = false;
+    tear.current = () => { if (!done) { done = true; revealFx(); setOpen(true); } };
+    const t = setTimeout(() => tear.current(), beat(PACK_MS));
+    return () => { done = true; clearTimeout(t); };
+  }, []);
+  if (!open) return (
+    <button type="button" class="packopen" aria-label="Open the pack now" onClick={() => tear.current()}>
+      <span class="half top"><span class="wrap"><Neon art={PACK_ART[p.kind]} tone="pack" /></span></span>
+      <span class="half"><span class="wrap"><Neon art={PACK_ART[p.kind]} tone="pack" /></span></span>
+    </button>
+  );
   return (
     <div class="shop pack panel">
       <header>
@@ -248,9 +278,9 @@ function Pack({ st }: { st: Game }) {
         <button type="button" class="btn quiet" disabled={S.waiting} onClick={() => doAction({ a: 'skippack' })}>Skip</button>
       </header>
       <div class="stock">
-        {p.items.map((i) => (
+        {p.items.map((i, n) => (
           <Goods
-            key={i.id} item={i} st={st} disabled={S.waiting} verb={i.kind === 'charm' || i.kind === 'signal' ? 'Use' : 'Take it'}
+            key={i.id} i={n} item={i} st={st} disabled={S.waiting} verb={i.kind === 'charm' || i.kind === 'signal' ? 'Use' : 'Take it'}
             act={() => doAction({ a: 'pick', i: i.id, c: i.kind === 'charm' && CHARMS[i.k].sel[1] > 0 ? selected() : [] })}
           />
         ))}
@@ -302,8 +332,11 @@ export function Table({ st }: { st: Game }) {
           {!out && st.phase === 'wait' && !S.play && S.room?.phase === 'play' && <p class="banner panel">Your round is done. Waiting for the others</p>}
           {st.phase === 'ready' && <p class="banner panel">Ready. Waiting for the others to finish shopping</p>}
           {online && S.showResult && !S.play && <RoundResultPanel />}
-          {withHand && <Fan st={st} />}
-          {S.play?.total != null && S.play.total > 0 && <div class="bigtotal" key={S.play.base}>{fmt(S.play.total)}</div>}
+          <Fan st={st} show={withHand} />
+          {S.play && (S.play.part === 'steps' || S.play.part === 'clash') && (S.play.hand || S.play.blocked) && (
+            <div class={`callout ${S.play.part}`}><div class={`slam${S.play.blocked ? ' no' : ''}`}>{S.play.blocked ?? HAND[S.play.hand!].name}</div></div>
+          )}
+          {S.play?.part === 'total' && S.play.total! > 0 && <div class="callout"><div class={`bigtotal t${tierOf(S.play.ratio)}`}><Count value={S.play.total!} format={fmt} /></div></div>}
         </div>
         {(st.phase === 'play' || (st.phase === 'pack' && st.hand.length > 0) || S.play) && <Controls st={st} />}
       </section>

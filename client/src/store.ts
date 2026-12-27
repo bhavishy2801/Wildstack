@@ -1,15 +1,25 @@
-import { RuleError, act, newGame, type Action, type Game, type Out, type Step } from '../../shared/engine.ts';
+import { RuleError, act, isBossRound, newGame, targetFor, type Action, type Game, type Out, type Step } from '../../shared/engine.ts';
 import { HAND, type HandId } from '../../shared/hands.ts';
-import { bossDef, type DeckId } from '../../shared/content.ts';
+import { ENH_IDS, bossDef, type DeckId } from '../../shared/content.ts';
 import type { Daily, Me, RoomView, ToClient, ToServer } from '../../shared/protocol.ts';
 import { play, setRain, setVolume, thunder } from './audio.ts';
 import { Street, type TierChoice } from './gfx/street.ts';
+import { BEAT, look, tierOf, type Effects, type MoodName } from './theme.ts';
+import { clearFx, flames } from './fx/particles.ts';
+import { onSlow } from './fx/spring.ts';
+import { refreshShine } from './fx/shine.ts';
+import { bankFx, bossFx, clashFx, coinsFx, impactFx, loseFx, slamFx, spendFx, stepFx, winFx } from './fx/stage.ts';
 
-export type Settings = { sound: number; ambience: number; graphics: TierChoice; speed: number; motion: boolean; flashes: boolean; stats: boolean };
+export type Settings = { sound: number; ambience: number; graphics: TierChoice; speed: number; motion: boolean; flashes: boolean; stats: boolean;
+  effects: Effects; backdrop: 'flow' | 'street'; pace: number; shake: number; screen: 'sharp' | 'soft' | 'tube'; text: number; contrast: boolean;
+};
+export const SPEEDS = [0.7, 1, 2, 4];
 type Run = { id: string; seed: string; deck: DeckId; day: string | null; log: Action[]; sent: boolean };
 type FinishedRun = Omit<Run, 'sent'> & { v: number };
 export type Playback = {
   cards: number[]; scoring: Set<number>; hand: HandId; lv: number; chips: number; mult: number;
+  /** Which part of the scoring sequence is on screen. */
+  part: 'gather' | 'steps' | 'clash' | 'total' | 'bank'; ratio: number;
   active: Step | null; total: number | null; blocked: string | null; shattered: Set<number>; base: number;
 };
 export type Dialog =
@@ -19,6 +29,7 @@ export type Toast = { id: number; text: string; bad: boolean };
 
 const DEFAULTS: Settings = {
   sound: 0.7, ambience: 0.4, graphics: 'auto', speed: 1, stats: false,
+  effects: navigator.hardwareConcurrency > 4 ? 'high' : 'medium', backdrop: 'flow', pace: 1, shake: 0.8, screen: 'soft', text: 1, contrast: false,
   motion: !matchMedia('(prefers-reduced-motion: reduce)').matches, flashes: !matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 function load<T>(key: string, fallback: T): T {
@@ -29,7 +40,7 @@ function save(key: string, v: unknown): void {
 }
 
 export const S = {
-  screen: 'home' as 'home' | 'solo' | 'online',
+  screen: 'home' as 'home' | 'solo' | 'online' | 'gallery',
   me: null as Me | null,
   google: false,
   loaded: false,
@@ -47,6 +58,10 @@ export const S = {
   settings: { ...DEFAULTS, ...load<Partial<Settings>>('settings', {}) },
   net: 'off' as 'off' | 'connecting' | 'on' | 'lost' | 'replaced',
   room: null as RoomView | null,
+  /** Boss announcement on screen. */
+  intro: null as { name: string; desc: string } | null,
+  /** The shutter is down while one screen replaces another. */
+  shut: false,
   /** Local time at which the online phase ends. */
   deadline: null as number | null,
   waiting: false,
@@ -54,6 +69,8 @@ export const S = {
   showResult: false,
   daily: null as Daily | null,
   joinCode: null as string | null,
+  /** Background mood chosen in the gallery, instead of the one the game asks for. */
+  mood: null as MoodName | null,
 };
 
 const subs = new Set<() => void>();
@@ -74,16 +91,26 @@ export function toast(text: string, bad = false): void {
 
 export let street: Street | null = null;
 export function initStreet(canvas: HTMLCanvasElement): void {
+  if (!SPEEDS.includes(S.settings.speed)) S.settings.speed = SPEEDS.reduce((a, b) => (Math.abs(b - S.settings.speed) < Math.abs(a - S.settings.speed) ? b : a));
+  // Turned down for this visit only; the player's own choice in Options is kept.
+  onSlow(() => { if (look.effects !== 'low') { look.effects = look.effects === 'high' ? 'medium' : 'low'; refreshShine(); } });
   street = new Street(canvas, thunder);
   applySettings();
 }
 function applySettings(): void {
   const s = S.settings;
   setVolume(s.sound, s.ambience);
-  document.documentElement.classList.toggle('still', !s.motion);
+  Object.assign(look, { motion: s.motion, flashes: s.flashes, shake: s.shake, speed: s.speed, effects: s.effects });
+  const page = document.documentElement;
+  page.classList.toggle('still', !s.motion);
+  page.classList.toggle('contrast', s.contrast);
+  page.dataset['screen'] = s.screen;
+  page.style.setProperty('--ts', String(s.text));
+  refreshShine();
   if (street) {
     street.flashes = s.flashes;
     street.still = !s.motion;
+    street.pace = s.motion ? s.pace : 0;
     street.setTier(s.graphics);
     street.wake();
   }
@@ -92,6 +119,7 @@ export function setSettings(p: Partial<Settings>): void {
   S.settings = { ...S.settings, ...p };
   save('settings', S.settings);
   applySettings();
+  setMood();
   bump();
 }
 const ACCENT: Record<string, [number, number, number]> = {
@@ -106,9 +134,11 @@ export function setMood(): void {
   const key = !st ? 'home' : shop ? 'shop' : (['play', 'back', 'boss'] as const)[slot]!;
   const m = street.mood;
   m.accent = ACCENT[key]!;
-  m.rain = !st ? 0.65 : shop ? 0.25 : [0.35, 0.65, 1][slot]!;
+  m.rain = !st ? 0.3 : shop ? 0.25 : [0.35, 0.65, 1][slot]!;
   m.storm = key === 'boss';
   m.dim = st ? 0.72 : 1;
+  m.view = !st ? 'cards' : S.settings.backdrop;
+  m.palette = S.mood ?? (!st ? 'calm' : st.phase === 'won' ? 'win' : st.phase === 'over' ? 'lose' : shop ? 'shop' : (['calm', 'dusk', 'boss'] as const)[slot]!);
   setRain(m.rain);
   if (street.still) street.wake();
 }
@@ -134,22 +164,95 @@ export function resumeRun(): void {
   const s = savedRun();
   if (s) enter(s.run, s.st);
 }
-function enter(run: Run, st: Game): void {
-  resetTable();
-  set({ screen: 'solo', run, st, dialog: null });
-  syncOrder();
-  setMood();
-  bump();
+let swap: (() => void) | null = null;
+let shutter: ReturnType<typeof setTimeout> | undefined;
+/** Bring the shutter down, change the screen behind it, and lift it again. */
+function cover(change: () => void): void {
+  clearTimeout(shutter);
+  swap?.();
+  swap = null;
+  if (!look.motion) return change();
+  // Nothing may act on the old screen once it is on its way out.
+  swap = () => { S.waiting = false; change(); };
+  S.waiting = true;
+  set({ dialog: null, shut: true });
+  play('shutter');
+  shutter = setTimeout(() => {
+    swap?.();
+    swap = null;
+    shutter = setTimeout(() => set({ shut: false }), 60);
+  }, BEAT.shutter);
+}
+function enter(run: Run | null, st: Game, screen: 'solo' | 'gallery' = 'solo'): void {
+  cover(() => {
+    resetTable();
+    set({ screen, run, st, dialog: null });
+    syncOrder();
+    setMood();
+    bump();
+  });
 }
 export function quitToMenu(abandon = false): void {
-  if (abandon) save('run', null);
+  if (abandon && S.run) save('run', null);
   resetTable();
-  set({ screen: 'home', st: null, run: null, dialog: null });
-  setMood();
+  cover(() => {
+    resetTable();
+    set({ screen: 'home', st: null, run: null, dialog: null, mood: null });
+    setMood();
+  });
+}
+/** A sandbox table with every card finish, used to look at the visuals. Nothing in it is saved. */
+export function openGallery(): void {
+  const st = act(newGame({ seed: 'gallery', deck: 'midnight' }), { a: 'start' }).st;
+  const ids = [...st.hand];
+  const enh = [undefined, ...ENH_IDS] as const;
+  const ranks = [14, 13, 12, 11, 10, 9, 8, 7] as const;
+  st.deck = st.deck.map((c) => {
+    const i = ids.indexOf(c.id);
+    if (i < 0) return c;
+    const { e: _e, ...plain } = c;
+    const e = enh[i];
+    return { ...plain, r: ranks[i] ?? 6, s: (i % 4) as 0 | 1 | 2 | 3, ...(e ? { e } : {}) };
+  });
+  st.wilds = [{ id: 901, k: 'straycat', n: 0 }, { id: 902, k: 'neondragon', ed: 'neon', n: 0 }, { id: 903, k: 'nighttrain', ed: 'aurora', n: 0 }, { id: 904, k: 'queenbee', ed: 'spectrum', n: 0 }];
+  st.money = 25;
+  enter(null, st, 'gallery');
+}
+/** Play the scoring sequence with made-up numbers. `ratio` is the total as a share of the target. */
+export async function mockHand(ratio: number, extra: Step['k'] | null = null): Promise<void> {
+  const st = S.st;
+  if (!st || S.play || st.phase !== 'play') return;
+  const cards = selected().length ? selected() : S.order.slice(0, 5);
+  const total = Math.round(st.target * ratio);
+  const steps: Step[] = [];
+  let c = 40;
+  let m = 4;
+  for (const id of cards) steps.push({ t: 'card', id, k: 'chips', v: 10, c: (c += 10), m });
+  for (const [i, w] of st.wilds.entries()) {
+    const k = i === 0 ? 'chips' : i === st.wilds.length - 1 ? 'times' : 'mult';
+    if (k === 'chips') c += 30; else if (k === 'mult') m += 6; else m = Math.max(m * 2, Math.round((total / c) * 100) / 100);
+    steps.push({ t: 'wild', id: w.id, k, v: k === 'times' ? 2 : k === 'chips' ? 30 : 6, c, m });
+  }
+  if (extra) steps.push({ t: 'card', id: cards[0]!, k: extra, v: 3, c, m });
+  await playback({ o: 'hand', hand: cards.length === 5 ? 'straight' : 'high', lv: 1, cards, scoring: cards, c0: 40, m0: 4, steps, total, blocked: null }, epoch);
+  if (S.st !== st) return;
+  S.play = null;
+  flames(0);
+  bump();
+}
+export function showBoss(name: string, desc: string): void {
+  if (!look.motion) return;
+  const intro = { name, desc };
+  set({ intro });
+  play('boss');
+  setTimeout(bossFx, 380);
+  setTimeout(() => { if (S.intro === intro) set({ intro: null }); }, BEAT.boss / Math.min(2, look.speed));
 }
 function resetTable(): void {
   epoch++;
   inbox = [];
+  clearFx();
+  S.intro = null;
   Object.assign(S, { sel: [], order: [], play: null, focus: null, waiting: false, showResult: false });
 }
 
@@ -246,13 +349,17 @@ export function doAction(a: Action): void {
     S.waiting = true;
     return bump();
   }
+  // The gallery opens a pack without a shop behind it, so choosing goes straight back to the cards.
+  if (S.screen === 'gallery' && S.st.phase === 'pack') { actionSound(a); return set({ st: { ...S.st, phase: 'play', pack: null } }); }
   let r;
   try { r = act(S.st, a); } catch (e) {
     if (e instanceof RuleError) return toast(e.message, true);
     throw e;
   }
-  S.run!.log.push(a);
-  save('run', r.st.phase === 'over' ? null : { run: S.run, st: r.st });
+  if (S.run) {
+    S.run.log.push(a);
+    save('run', r.st.phase === 'over' ? null : { run: S.run, st: r.st });
+  }
   finishRun(r.st);
   show(r.st, r.out, a);
 }
@@ -286,8 +393,13 @@ async function pump(): Promise<void> {
       S.play = null;
       if (was?.phase !== st.phase || was.round !== st.round) S.focus = null;
       syncOrder();
+      flames(0);
       setMood();
+      if (was && was.money !== st.money) { if (st.money > was.money) coinsFx(st.money - was.money); else spendFx(); }
+      if (was && was.phase !== 'play' && st.phase === 'play' && isBossRound(st)) showBoss(bossDef(st.boss).name, bossDef(st.boss).desc);
       if (was && was.phase !== st.phase) {
+        if (st.phase === 'won') winFx();
+        if (st.phase === 'over') loseFx();
         if (st.phase === 'cashout' || st.phase === 'won' || (st.mode !== 'solo' && st.phase === 'shop' && was.phase === 'wait')) play('win');
         if (st.phase === 'over') play('lose');
       }
@@ -310,20 +422,32 @@ const wait = (ms: number): Promise<void> => new Promise((r) => {
 
 async function playback(o: Extract<Out, { o: 'hand' }>, mine: number): Promise<void> {
   hurry = false;
+  const st = S.st;
+  const target = st ? st.target || targetFor(st.round, st.boss) : 0;
+  const share = (n: number): number => (target > 0 ? n / target : 0);
   const pb: Playback = {
     cards: o.cards, scoring: new Set(o.scoring), hand: o.hand, lv: o.lv, chips: o.c0, mult: o.m0, active: null, total: null,
-    blocked: o.blocked, shattered: new Set(), base: S.st?.score ?? 0,
+    blocked: o.blocked, shattered: new Set(), base: st?.score ?? 0, part: 'gather', ratio: share(o.total),
   };
+  const gone = (): boolean => epoch !== mine;
   S.play = pb;
   S.sel = [];
   S.focus = null;
   play('deal');
   bump();
-  await wait(o.blocked ? 1100 : 520);
-  let dt = 300;
+  // 1. The cards line up.
+  await wait(BEAT.gather);
+  if (gone()) return;
+  // 2. The name of the hand slams in.
+  pb.part = 'steps';
+  if (!hurry) { play('slam'); setTimeout(slamFx, 110); }
+  bump();
+  await wait(o.blocked ? BEAT.blocked : BEAT.slam);
+  // 3 to 5. Each card and wild fires, faster as the chain grows.
+  let dt: number = BEAT.step;
   let pitch = 0;
   for (const step of o.steps) {
-    if (epoch !== mine) return;
+    if (gone()) return;
     pb.active = step;
     pb.chips = step.c;
     pb.mult = step.m;
@@ -334,19 +458,37 @@ async function playback(o: Extract<Out, { o: 'hand' }>, mine: number): Promise<v
       else if (step.k === 'shatter') play('shatter');
       else play('tick');
       if (street && step.k !== 'chips') street.mood.heat = Math.min(1, street.mood.heat + (step.k === 'times' ? 0.4 : 0.12));
+      stepFx(step, share(step.c * step.m));
     }
     bump();
     await wait(dt);
-    dt = Math.max(75, dt * 0.95);
+    dt = Math.max(BEAT.stepMin, dt * BEAT.stepDecay);
   }
-  if (epoch !== mine) return;
+  if (gone()) return;
   pb.active = null;
-  pb.total = o.total;
-  if (o.total) play('total');
-  if (street && S.st && S.st.target > 0 && o.total > S.st.target * 0.5) street.mood.heat = 1;
-  bump();
+  // 6. The two numbers collide, hold for a moment, and the total bursts out.
+  if (o.total > 0) {
+    pb.part = 'clash';
+    if (!hurry) clashFx(BEAT.clash / S.settings.speed);
+    bump();
+    await wait(BEAT.clash + BEAT.freeze);
+    if (gone()) return;
+  }
   hurry = false;
-  await wait(o.total ? 900 : 500);
+  pb.part = 'total';
+  pb.total = o.total;
+  if (street) street.mood.heat = Math.max(street.mood.heat, [0.2, 0.5, 0.9, 1][tierOf(pb.ratio)]!);
+  bump();
+  if (o.total > 0) { play('total'); requestAnimationFrame(() => { if (!gone()) impactFx(pb.ratio); }); }
+  await wait(o.total ? BEAT.total + tierOf(pb.ratio) * 90 : 380);
+  if (gone()) return;
+  // 7. The total flies into the round score.
+  if (o.total > 0 && !hurry) { bankFx(BEAT.bank / S.settings.speed, tierOf(pb.ratio)); await wait(BEAT.bank); }
+  if (gone()) return;
+  pb.part = 'bank';
+  flames(0);
+  bump();
+  await wait(o.total ? BEAT.settle : 0);
 }
 
 /* ---------- online ---------- */

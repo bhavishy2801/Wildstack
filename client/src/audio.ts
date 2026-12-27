@@ -1,5 +1,5 @@
 /** All sound is synthesised, so there are no audio files to load or license. */
-type Sfx = 'tick' | 'deal' | 'select' | 'chips' | 'mult' | 'times' | 'cash' | 'level' | 'win' | 'lose' | 'buy' | 'deny' | 'shatter' | 'total' | 'join';
+type Sfx = 'tick' | 'deal' | 'select' | 'chips' | 'mult' | 'times' | 'cash' | 'level' | 'win' | 'lose' | 'buy' | 'deny' | 'shatter' | 'total' | 'join' | 'slam' | 'boss' | 'shutter' | 'open';
 
 let ctx: AudioContext | null = null;
 let sfx: GainNode;
@@ -111,6 +111,10 @@ export function play(s: Sfx, step = 0): void {
     case 'buy': tone(sfx, 660, t, 0.1, 0.13); return tone(sfx, 990, t + 0.07, 0.16, 0.13);
     case 'level': return [523, 659, 784, 1047].forEach((f, i) => tone(sfx, f, t + i * 0.07, 0.22, 0.12, 'triangle'));
     case 'total': tone(sfx, 110, t, 0.35, 0.3, 'sine', 0.6); return hiss(t, 0.25, 900, 0.16);
+    case 'slam': tone(sfx, 92, t, 0.2, 0.3, 'sine', 0.55); return hiss(t, 0.1, 700, 0.2);
+    case 'shutter': for (let i = 0; i < 6; i++) hiss(t + i * 0.035, 0.05, 1300 - i * 90, 0.13, 2); return tone(sfx, 70, t + 0.21, 0.16, 0.18, 'sine', 0.7);
+    case 'open': for (let i = 0; i < 5; i++) hiss(t + i * 0.07, 0.07, 2600 + i * 350, 0.16, 1.4); return [784, 1047, 1319, 1568].forEach((f, i) => tone(sfx, f, t + 0.42 + i * 0.05, 0.4, 0.1, 'triangle'));
+    case 'boss': tone(sfx, 55, t, 1.3, 0.34, 'sawtooth', 0.8); tone(sfx, 82.4, t + 0.38, 0.9, 0.2, 'sawtooth', 0.8); return hiss(t + 0.38, 0.5, 420, 0.4);
     case 'win': return [523, 659, 784, 1047, 1319].forEach((f, i) => tone(sfx, f, t + i * 0.09, 0.45, 0.13, 'triangle'));
     case 'lose': return [330, 277, 220, 165].forEach((f, i) => tone(sfx, f, t + i * 0.17, 0.5, 0.14, 'triangle'));
     case 'shatter': hiss(t, 0.3, 5200, 0.32, 0.7); return tone(sfx, 2400, t, 0.16, 0.08, 'triangle', 0.5);

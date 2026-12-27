@@ -5,9 +5,10 @@ import { districtOf, handBase, type Game } from '../../../shared/engine.ts';
 import { HANDS, RANK_LABEL, SUITS, type Suit } from '../../../shared/hands.ts';
 import type { Me, Profile } from '../../../shared/protocol.ts';
 import {
-  S, api, flushOutbox, goOffline, goOnline, loadDaily, quitToMenu, savedRun, set, setSettings, signIn, startRun, street, toast,
+  S, SPEEDS, api, flushOutbox, goOffline, goOnline, loadDaily, quitToMenu, savedRun, set, setSettings, signIn, startRun, street, toast,
 } from '../store.ts';
 import type { TierChoice } from '../gfx/street.ts';
+import type { Effects } from '../theme.ts';
 import { fmt } from '../format.ts';
 import { SuitMark } from './cards.tsx';
 import { Avatar } from './online.tsx';
@@ -141,26 +142,45 @@ function Help() {
   );
 }
 
+const PRESET = {
+  low: { graphics: 'low', effects: 'low', screen: 'sharp' },
+  medium: { graphics: 'medium', effects: 'medium', screen: 'soft' },
+  high: { graphics: 'auto', effects: 'high', screen: 'soft' },
+} as const;
 function Options() {
   const s = S.settings;
-  const slider = (label: string, key: 'sound' | 'ambience') => (
-    <label class="opt"><span>{label}</span><input type="range" min="0" max="1" step="0.05" value={s[key]} onInput={(e) => setSettings({ [key]: Number(e.currentTarget.value) })} /></label>
+  const preset = (['low', 'medium', 'high'] as const).find((k) => PRESET[k].graphics === s.graphics && PRESET[k].effects === s.effects && PRESET[k].screen === s.screen);
+  const slider = (label: string, key: 'sound' | 'ambience' | 'shake' | 'pace', max = 1) => (
+    <label class="opt"><span>{label}</span><input type="range" min="0" max={max} step="0.05" value={s[key]} onInput={(e) => setSettings({ [key]: Number(e.currentTarget.value) })} /></label>
   );
-  const check = (label: string, key: 'motion' | 'flashes' | 'stats') => (
+  const check = (label: string, key: 'motion' | 'flashes' | 'stats' | 'contrast') => (
     <label class="opt"><span>{label}</span><input type="checkbox" checked={s[key]} onChange={(e) => setSettings({ [key]: e.currentTarget.checked })} /></label>
   );
   return (
     <Box title="Options">
+      <h3>Sound</h3>
       {slider('Sound effects', 'sound')}
       {slider('Music and rain', 'ambience')}
-      <label class="opt"><span>Scoring speed</span><select value={String(s.speed)} onChange={(e) => setSettings({ speed: Number(e.currentTarget.value) })}><option value="0.7">Relaxed</option><option value="1">Normal</option><option value="1.8">Fast</option><option value="3.5">Very fast</option></select></label>
-      <label class="opt"><span>Street graphics{street && s.graphics === 'auto' ? ` (now ${street.stats().tier})` : ''}</span>
+      <h3>Picture</h3>
+      <label class="opt"><span>Scoring speed</span><select value={String(s.speed)} onChange={(e) => setSettings({ speed: Number(e.currentTarget.value) })}>{SPEEDS.map((v) => <option key={v} value={String(v)}>{v === 0.7 ? 'Relaxed' : `${v}×`}</option>)}</select></label>
+      <div class="opt" role="group" aria-label="Visual preset"><span>Visual preset</span><span class="acts">
+        {(['low', 'medium', 'high'] as const).map((k) => <button key={k} type="button" class="btn sm" aria-pressed={preset === k} onClick={() => setSettings(PRESET[k])}>{k[0]!.toUpperCase() + k.slice(1)}</button>)}
+      </span></div>
+      <label class="opt"><span>Table background</span><select value={s.backdrop} onChange={(e) => setSettings({ backdrop: e.currentTarget.value as typeof s.backdrop })}><option value="flow">Neon water</option><option value="street">Rainy street</option></select></label>
+      {slider('Background speed', 'pace', 1.5)}
+      <label class="opt"><span>Card and particle effects</span><select value={s.effects} onChange={(e) => setSettings({ effects: e.currentTarget.value as Effects })}><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
+      <label class="opt"><span>Screen</span><select value={s.screen} onChange={(e) => setSettings({ screen: e.currentTarget.value as typeof s.screen })}><option value="sharp">Sharp</option><option value="soft">Soft vignette</option><option value="tube">Old tube TV</option></select></label>
+      <label class="opt"><span>Background quality{street && s.graphics === 'auto' ? ` (now ${street.stats().tier})` : ''}</span>
         <select value={s.graphics} onChange={(e) => setSettings({ graphics: e.currentTarget.value as TierChoice })}>
           <option value="auto">Automatic</option><option value="ultra">Ultra</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="off">Off</option>
         </select>
       </label>
+      <h3>Comfort</h3>
       {check('Animation', 'motion')}
-      {check('Lightning flashes', 'flashes')}
+      {slider('Screen shake', 'shake')}
+      {check('Flashes and lightning', 'flashes')}
+      {check('High-contrast suits', 'contrast')}
+      <label class="opt"><span>Text size</span><select value={String(s.text)} onChange={(e) => setSettings({ text: Number(e.currentTarget.value) })}><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select></label>
       {check('Show performance figures', 'stats')}
     </Box>
   );

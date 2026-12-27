@@ -85,3 +85,12 @@ One analytic HDR pass, then bloom, then AgX tone mapping, grain and dither. "Aut
 | Medium | 0.5 | 720 | 4 | 30 |
 | Low | 0.4 | 480 | 0 | 30 |
 | Off | CSS backdrop | | | |
+
+## Changing the visuals
+
+- `client/src/theme.ts` holds every spring, duration, impact strength, effect level and background palette. Change the look there first.
+- `client/src/fx/` holds the engine: `spring.ts` (one shared frame loop), `body.ts` (how a card moves), `materials.ts` and `shine.worker.ts` (live card finishes), `particles.ts` (particles, flames, shake, flashes) and `stage.ts` (what each game event looks like).
+- The menu's 3D card tower is in `client/src/gfx/deck.ts`. `TOWER` and `LOOSE` set how many cards it has. It uses the same art as the real cards, from `client/src/cardart.ts`.
+- The table background is the `FLOW` shader in `client/src/gfx/shaders.ts`.
+- The card back is the `--back` variable at the top of `client/src/styles.css`. It can be an image.
+- **Visual gallery** on the menu plays every animation on demand with made-up numbers, and saves nothing.
