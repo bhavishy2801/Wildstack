@@ -9,7 +9,7 @@ import type { Daily, Me, ToClient } from '../shared/protocol.ts';
 import { hash32 } from '../shared/rng.ts';
 import { Db, type User } from './db.ts';
 import type { Store } from './store.ts';
-import { GoogleAuth, type GoogleConfig } from './google.ts';
+import { APP_LINK, AppSignIn, GoogleAuth, type GoogleConfig, type Identity } from './google.ts';
 import { Rooms, TIMINGS, type Conn, type Timings } from './rooms.ts';
 
 export type AppConfig = {
@@ -83,6 +83,7 @@ export async function createApp(cfg: AppConfig): Promise<App> {
   const base = new URL(cfg.publicUrl);
   const secure = base.protocol === 'https:';
   const google = cfg.google ? new GoogleAuth(cfg.google, new URL('/auth/google/callback', base).href) : null;
+  const appSignIn = new AppSignIn();
   const rooms = new Rooms(cfg.timings ?? TIMINGS, (match, mode, rows) => {
     db.saveMatch(match, mode, rows).catch((e: unknown) => console.error('Could not save a match:', e));
   });
@@ -120,6 +121,27 @@ export async function createApp(cfg: AppConfig): Promise<App> {
   const go = (res: ServerResponse, to: string, set: string[] = []): void => {
     res.writeHead(302, { location: to, 'cache-control': 'no-store', 'set-cookie': set });
     res.end();
+  };
+
+  /** Sends the phone's browser back to the app. The button is there because some browsers only follow such links on a tap. */
+  const backToApp = (res: ServerResponse, query: string, clear: string): void => {
+    const link = `${APP_LINK}?${query}`;
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'set-cookie': clear,
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    });
+    res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="0;url=${link}"><title>Wildstack</title>
+<body style="margin:0;min-height:100vh;display:grid;place-content:center;justify-items:center;gap:20px;background:#0b0d14;color:#f0ebe3;font:18px system-ui,sans-serif;text-align:center">
+<p style="margin:0">${query.startsWith('code=') ? 'You are signed in.' : 'You are not signed in.'}</p><a href="${link}" style="background:#ffb43a;color:#1d1200;padding:14px 26px;border-radius:10px;font-weight:700;text-decoration:none">Back to Wildstack</a></body></html>`);
+  };
+  /** Turn a checked Google identity into a session, keeping what a guest already played. */
+  const enter = async (req: IncomingMessage, who: Identity): Promise<{ user: User; set: string }> => {
+    const old = cookies(req)['ws_session'];
+    const guest = await userOf(req);
+    const user = await db.signIn(who.sub, cleanName(who.name) ?? 'Player', who.avatar, guest && guest.google_sub === null ? guest.id : null);
+    if (old) await db.endSession(old);
+    const s = await db.createSession(user.id);
+    return { user, set: cookie('ws_session', s.token, s.maxAge) };
   };
 
   const dailyOf = (date: string): { seed: string; deck: DeckId } => {
@@ -189,7 +211,7 @@ export async function createApp(cfg: AppConfig): Promise<App> {
       case 'GET /healthz': return json(res, 200, { ok: true });
       case 'GET /api/me': {
         const u = await userOf(req);
-        return json(res, 200, { me: u ? meOf(u) : null, google: !!google });
+        return json(res, 200, { me: u ? meOf(u) : null, google: !!google, app: !!google });
       }
       case 'POST /api/guest': {
         if (await userOf(req)) throw new HttpError(409, 'You already have a name');
@@ -227,30 +249,41 @@ export async function createApp(cfg: AppConfig): Promise<App> {
         await submitRun(u, await body(req));
         return json(res, 200, { ok: true });
       }
+      case 'POST /api/app-signin': {
+        if (!authLimit.take(ipOf(req))) throw new HttpError(429, 'Too many tries. Wait a minute');
+        const b = await body(req);
+        const who = appSignIn.redeem(b['code'], b['verifier']);
+        if (!who) throw new HttpError(400, 'That sign-in has expired. Try again');
+        const { user, set } = await enter(req, who);
+        return json(res, 200, { me: meOf(user) }, { 'set-cookie': set });
+      }
       case 'GET /auth/google': {
         if (!google) return go(res, '/?signin=off');
         if (!authLimit.take(ipOf(req))) return go(res, '/?signin=failed');
         const { url, state } = google.begin();
+        const challenge = q.get('app');
+        if (challenge !== null) {
+          if (!AppSignIn.valid(challenge)) throw new HttpError(400, 'Bad sign-in request');
+          appSignIn.begin(state, challenge);
+        }
         return go(res, url, [cookie('ws_oauth', state, 600)]);
       }
       case 'GET /auth/google/callback': {
         const state = q.get('state') ?? '';
         const code = q.get('code');
         const clear = cookie('ws_oauth', '', 0);
-        if (q.has('error')) return go(res, '/?signin=cancelled', [clear]);
+        const challenge = appSignIn.claim(state);
+        const back = (how: 'cancelled' | 'failed'): void => (challenge ? backToApp(res, `error=${how}`, clear) : go(res, `/?signin=${how}`, [clear]));
+        if (q.has('error')) return back('cancelled');
         // The cookie ties the reply to the browser that started it, which blocks login CSRF.
-        if (!google || !code || !state || cookies(req)['ws_oauth'] !== state) return go(res, '/?signin=failed', [clear]);
+        if (!google || !code || !state || cookies(req)['ws_oauth'] !== state) return back('failed');
         try {
           const who = await google.finish(state, code);
-          const old = cookies(req)['ws_session'];
-          const guest = await userOf(req);
-          const u = await db.signIn(who.sub, cleanName(who.name) ?? 'Player', who.avatar, guest && guest.google_sub === null ? guest.id : null);
-          if (old) await db.endSession(old);
-          const s = await db.createSession(u.id);
-          return go(res, '/?signin=ok', [clear, cookie('ws_session', s.token, s.maxAge)]);
+          if (challenge) return backToApp(res, `code=${appSignIn.grant(who, challenge)}`, clear);
+          return go(res, '/?signin=ok', [clear, (await enter(req, who)).set]);
         } catch (e) {
           console.error('Google sign-in failed:', (e as Error).message);
-          return go(res, '/?signin=failed', [clear]);
+          return back('failed');
         }
       }
     }

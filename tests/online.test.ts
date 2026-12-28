@@ -158,6 +158,35 @@ test('google sign-in refuses forged or replayed replies', async () => {
   assert.equal((await victim.call('/auth/google/callback?error=access_denied')).headers.get('location'), '/?signin=cancelled');
 });
 
+test('the phone app signs in through the browser and keeps the guest', async () => {
+  next = { ...next, sub: 'g-app' };
+  const verifier = 'v'.repeat(43);
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const flow = async (phone: Browser): Promise<string> => {
+    const to = new URL((await phone.call(`/auth/google?app=${challenge}`)).headers.get('location')!);
+    const code = Math.random().toString(36);
+    grants.set(code, { nonce: to.searchParams.get('nonce')!, challenge: to.searchParams.get('code_challenge')!, redirect: to.searchParams.get('redirect_uri')! });
+    const res = await phone.call(`/auth/google/callback?code=${code}&state=${to.searchParams.get('state')}`);
+    assert.equal(res.status, 200);
+    return /href="wildstack:\/\/signin\?code=([\w-]+)"/.exec(await res.text())![1]!;
+  };
+  const web = new Browser(); // the phone's browser, which shares no cookies with the app
+  const app = await new Browser().guest('Meera');
+  await app.json('/api/run', finishedRun('app-run-1'));
+  const code = await flow(web);
+  assert.equal(await web.me(), null, 'the browser itself is not signed in');
+  await app.json('/api/app-signin', { code, verifier });
+  assert.deepEqual({ ...(await app.me()), avatar: null }, { name: 'Meera', avatar: null, guest: false });
+  assert.equal((await app.json<{ runs: number }>('/api/profile')).runs, 1);
+  assert.equal((await new Browser().call('/api/app-signin', { code, verifier })).status, 400, 'a code works once');
+  const stolen = await flow(web);
+  assert.equal((await new Browser().call('/api/app-signin', { code: stolen, verifier: 'x'.repeat(43) })).status, 400, 'a code is useless without the secret');
+  assert.equal((await new Browser().call('/api/app-signin', { code: stolen, verifier })).status, 400, 'and a wrong secret uses it up');
+  assert.equal((await web.call('/auth/google?app=short')).status, 400);
+  const state = new URL((await web.call(`/auth/google?app=${challenge}`)).headers.get('location')!).searchParams.get('state');
+  assert.match(await (await web.call(`/auth/google/callback?error=access_denied&state=${state}`)).text(), /wildstack:\/\/signin\?error=cancelled/);
+});
+
 test('a guest who signs in keeps their results', async () => {
   const run = finishedRun('guest-run');
   next = { ...next, sub: 'g-new' };

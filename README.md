@@ -186,6 +186,21 @@ While the consent screen is in "Testing", only the test users you list can sign 
 
 </details>
 
+### The Android app
+
+[`mobile/`](mobile) is a native Flutter version of the game, not the website in a wrapper. It has the same rules, accounts and online rooms, so app and browser players can share a match.
+
+```bash
+cd mobile
+flutter pub get
+flutter test
+flutter build apk --release
+```
+
+The app talks to the live server. To use your own, add `--dart-define=SERVER=https://your-address` to the build. The rules in `mobile/lib/rules` are a port of `shared/`, and `test/parity_test.dart` checks them against games recorded from the originals. If you change the web rules, change both.
+
+Without a signing key in `mobile/android/key.properties`, the APK is signed with your computer's debug key. That is fine for your own phones, but not for an app store.
+
 ## How it works
 
 ```mermaid

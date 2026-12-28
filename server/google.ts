@@ -16,6 +16,47 @@ type Pending = { verifier: string; nonce: string; expires: number };
 const TTL = 10 * 60_000;
 const token = (): string => randomBytes(32).toString('base64url');
 
+/** Where the phone app is opened again after signing in in the browser. */
+export const APP_LINK = 'wildstack://signin';
+
+/**
+ * Hands a finished sign-in from the phone's browser to the app. The app sends the hash of a secret when it starts, and gets a
+ * one-time code back through its link. Only the app that knows the secret can use the code, so another app that sees the link cannot.
+ */
+export class AppSignIn {
+  private started = new Map<string, { challenge: string; expires: number }>();
+  private ready = new Map<string, { who: Identity; challenge: string; expires: number }>();
+
+  static valid(challenge: string): boolean { return /^[\w-]{43}$/.test(challenge); }
+  private sweep(m: Map<string, { expires: number }>): void {
+    const now = Date.now();
+    for (const [k, v] of m) if (v.expires < now || m.size > 5000) m.delete(k);
+  }
+  begin(state: string, challenge: string): void {
+    this.sweep(this.started);
+    this.started.set(state, { challenge, expires: Date.now() + TTL });
+  }
+  /** The challenge of the app that began this sign-in, or null when a web page did. */
+  claim(state: string): string | null {
+    const s = this.started.get(state);
+    this.started.delete(state);
+    return s && s.expires > Date.now() ? s.challenge : null;
+  }
+  grant(who: Identity, challenge: string): string {
+    this.sweep(this.ready);
+    const code = token();
+    this.ready.set(code, { who, challenge, expires: Date.now() + 3 * 60_000 });
+    return code;
+  }
+  redeem(code: unknown, verifier: unknown): Identity | null {
+    if (typeof code !== 'string' || typeof verifier !== 'string') return null;
+    const r = this.ready.get(code);
+    this.ready.delete(code); // single use, even with a wrong secret
+    if (!r || r.expires < Date.now()) return null;
+    return createHash('sha256').update(verifier).digest('base64url') === r.challenge ? r.who : null;
+  }
+}
+
 /** Google sign-in: OpenID Connect authorization code flow with PKCE, state and nonce. */
 export class GoogleAuth {
   private pending = new Map<string, Pending>();

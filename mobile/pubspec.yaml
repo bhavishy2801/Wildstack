@@ -1,0 +1,47 @@
+name: wildstack
+description: "Wildstack: a neon poker roguelike for phones."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  app_links: ^7.2.2
+  audioplayers: ^6.8.1
+  crypto: ^3.0.8
+  flutter:
+    sdk: flutter
+  http: ^1.7.0
+  material_ui: ^1.1.0
+  share_plus: ^13.3.1
+  shared_preferences: ^2.5.6
+  url_launcher: ^6.3.3
+  web_socket_channel: ^3.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/sound/
+    - assets/fonts/OFL-Shrikhand.txt
+    - assets/fonts/OFL-BarlowCondensed.txt
+  shaders:
+    - shaders/card.frag
+    - shaders/flow.frag
+  fonts:
+    - family: Shrikhand
+      fonts:
+        - asset: assets/fonts/Shrikhand.ttf
+    - family: Barlow
+      fonts:
+        - asset: assets/fonts/BarlowCondensed-500.ttf
+          weight: 500
+        - asset: assets/fonts/BarlowCondensed-600.ttf
+          weight: 600
+        - asset: assets/fonts/BarlowCondensed-700.ttf
+          weight: 700
